@@ -1,0 +1,5 @@
+# cpal links ALSA on Linux. Distro images often ship libasound.so.2 without
+# the unversioned libasound.so / alsa.pc from the -dev package. This file
+# lets that runtime library satisfy the link.
+[env]
+PKG_CONFIG_PATH = { value = "crates/aloud-file-engine/pkgconfig", relative = true }

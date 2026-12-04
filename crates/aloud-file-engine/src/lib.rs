@@ -5,12 +5,16 @@
 //! with `STREAM_NOT_ALLOWED_IN_FILE_ENGINE`. Official-shell playback and the
 //! file engine never sound or accept transport at the same time; switching goes
 //! through `POST /v1/playback/hand-off/to-file` and `to-official`.
+//!
+//! When the file layer is current, playback goes to the default output device.
+//! One stereo device stays split-cue: left is main, right is cue.
 
 mod audio;
 mod db;
 mod engine;
 mod error;
 mod http;
+mod output;
 
 pub use audio::{
     choose_route, equal_power_mono, route_block, write_wav_mono, DeviceProfile, OutputRoute,
@@ -22,5 +26,6 @@ pub use engine::{
 };
 pub use error::EngineError;
 pub use http::{router, serve_on};
+pub use output::AudioPreference;
 
 pub const STREAM_NOT_ALLOWED: &str = "STREAM_NOT_ALLOWED_IN_FILE_ENGINE";

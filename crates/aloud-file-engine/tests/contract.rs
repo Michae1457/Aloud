@@ -1,15 +1,50 @@
 //! Contract tests for the file dual-deck engine.
 
 use aloud_file_engine::{
-    serve_on, set_devices, write_wav_mono, AssetRecord, ControlOp, CreateSession, DeckId,
-    DeviceProfile, EngineOptions, FileEngine, HandoffFile, HandoffOfficial, PARTNER_NEEDS_FILE,
-    SAMPLE_RATE, SPLIT_NOTE, STREAM_NOT_ALLOWED,
+    serve_on, set_devices, write_wav_mono, AssetRecord, AudioPreference, ControlOp, CreateSession,
+    DeckId, DeviceProfile, EngineOptions, FileEngine, HandoffFile, HandoffOfficial, BUFFER_FRAMES,
+    PARTNER_NEEDS_FILE, SAMPLE_RATE, SPLIT_NOTE, STREAM_NOT_ALLOWED,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn sine(path: &Path, hz: f32) {
+    let n = SAMPLE_RATE as usize * 2;
+    let mut samples = vec![0.0f32; n];
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let t = index as f32 / SAMPLE_RATE as f32;
+        *sample = 0.4 * (2.0 * std::f32::consts::PI * hz * t).sin();
+    }
+    write_wav_mono(path, SAMPLE_RATE, &samples).unwrap();
+}
+
+fn channel_rms(interleaved: &[f32], channel: usize, channels: usize) -> f32 {
+    let mut acc = 0.0f64;
+    let mut count = 0usize;
+    for frame in interleaved.chunks(channels) {
+        if let Some(sample) = frame.get(channel) {
+            let sample = *sample as f64;
+            acc += sample * sample;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (acc / count as f64).sqrt() as f32
+    }
+}
+
+fn channel_peak(interleaved: &[f32], channel: usize, channels: usize) -> f32 {
+    interleaved
+        .chunks(channels)
+        .filter_map(|frame| frame.get(channel).copied())
+        .map(f32::abs)
+        .fold(0.0f32, f32::max)
+}
 
 fn click(path: &Path, bpm: f32) {
     let sr = SAMPLE_RATE;
@@ -208,9 +243,13 @@ async fn preserve_and_resume_survive_restart() {
     let b = dir.path().join("b.wav");
     click(&a, 120.0);
     click(&b, 120.0);
-    let engine = FileEngine::open(&db, EngineOptions::default())
-        .await
-        .unwrap();
+    // Keep the saved playhead still. A live output device would move it
+    // between play and preserve.
+    let opts = EngineOptions {
+        audio: AudioPreference::Null,
+        ..EngineOptions::default()
+    };
+    let engine = FileEngine::open(&db, opts).await.unwrap();
     engine.register_asset(asset("file-a", &a)).await.unwrap();
     engine.register_asset(asset("file-b", &b)).await.unwrap();
     let created = engine
@@ -768,6 +807,240 @@ async fn http_rejects_streams_and_websocket_pushes_peaks() {
     assert!(message.contains("peaks") || message.contains("positionMs"));
     assert!(!message.contains("data:image"));
     assert!(!message.contains(".png"));
+}
+
+#[tokio::test]
+async fn null_backend_still_renders_split_cue_and_official_takes_the_output() {
+    let dir = TempDir::new().unwrap();
+    let opts = EngineOptions {
+        audio: AudioPreference::Null,
+        ..EngineOptions::default()
+    };
+    let engine = FileEngine::open(&dir.path().join("engine.sqlite"), opts)
+        .await
+        .unwrap();
+    let a = dir.path().join("a.wav");
+    sine(&a, 440.0);
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(created.engine_running);
+    assert!(!created.audio_device_open);
+    assert_eq!(created.audio_backend, "null");
+    assert_eq!(created.route, "split-lr");
+    assert_eq!(created.buffer_ms, 10);
+    assert_eq!(created.sample_rate, SAMPLE_RATE);
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    assert!(engine.state().await.file_sounding);
+    let block = engine.render(BUFFER_FRAMES).await;
+    assert_eq!(block.len(), BUFFER_FRAMES * 2);
+    let left = channel_rms(&block, 0, 2);
+    let right = channel_peak(&block, 1, 2);
+    assert!(left > 0.05, "main should be on the left, rms {left}");
+    assert!(
+        right < 1e-4,
+        "cue must stay off the right until PFL, peak {right}"
+    );
+    let id = created.session_id.clone().unwrap();
+    let official = engine
+        .handoff_to_official(HandoffOfficial {
+            session_id: Some(id),
+            recording_id: Some("netease:1".into()),
+            preview: Some(true),
+            ..HandoffOfficial::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(official.layer, "official");
+    assert!(official.official_sounding);
+    assert!(!official.file_sounding);
+    assert!(!official.audio_device_open);
+    assert_eq!(official.audio_backend, "null");
+    assert!(engine.exclusivity_ok().await);
+    let silent = engine.render(BUFFER_FRAMES).await;
+    assert!(
+        silent.iter().all(|sample| sample.abs() < 1e-6),
+        "file engine must be silent once the official layer owns playback"
+    );
+}
+
+#[tokio::test]
+async fn capture_clock_plays_split_cue_and_stops_for_official() {
+    let dir = TempDir::new().unwrap();
+    let opts = EngineOptions {
+        audio: AudioPreference::Capture,
+        ..EngineOptions::default()
+    };
+    let engine = FileEngine::open(&dir.path().join("engine.sqlite"), opts)
+        .await
+        .unwrap();
+    let a = dir.path().join("a.wav");
+    let b = dir.path().join("b.wav");
+    sine(&a, 440.0);
+    sine(&b, 660.0);
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    engine.register_asset(asset("file-b", &b)).await.unwrap();
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into(), "file-b".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    let id = created.session_id.clone().unwrap();
+    assert!(created.audio_device_open);
+    assert_eq!(created.audio_backend, "capture");
+    assert_eq!(created.route, "split-lr");
+    assert!(created.split_locked);
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    let started = engine.state().await.decks.a.position_ms;
+    engine.clear_captured_output();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    engine.clear_captured_output();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let main = engine.captured_output();
+    assert!(
+        main.len() >= BUFFER_FRAMES * 2 * 4,
+        "capture clock wrote too little: {} samples",
+        main.len()
+    );
+    let left = channel_rms(&main, 0, 2);
+    let right = channel_peak(&main, 1, 2);
+    assert!(left > 0.05, "left/main rms {left}");
+    assert!(right < 1e-3, "right/cue peak {right}");
+    let moved = engine.state().await.decks.a.position_ms;
+    assert!(
+        moved > started + 40.0,
+        "capture clock should advance playback, {started} -> {moved}"
+    );
+
+    engine
+        .control(ControlOp::Pause { deck: DeckId::A })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Fader {
+            deck: DeckId::B,
+            value: 0.0,
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Pfl {
+            deck: DeckId::B,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Play { deck: DeckId::B })
+        .await
+        .unwrap();
+    engine.clear_captured_output();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    engine.clear_captured_output();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let cue = engine.captured_output();
+    assert!(
+        cue.len() >= BUFFER_FRAMES * 2 * 4,
+        "cue capture {}",
+        cue.len()
+    );
+    let cue_left = channel_peak(&cue, 0, 2);
+    let cue_right = channel_rms(&cue, 1, 2);
+    assert!(
+        cue_left < 1e-3,
+        "cue must not leak into the main/left channel, peak {cue_left}"
+    );
+    assert!(cue_right > 0.05, "right/cue rms {cue_right}");
+
+    let before = engine.state().await.decks.b.position_ms;
+    let stamp = std::time::Instant::now();
+    for _ in 0..20 {
+        engine.tick_20ms().await;
+    }
+    let elapsed = stamp.elapsed().as_secs_f64() * 1000.0;
+    let after = engine.state().await.decks.b.position_ms;
+    assert!(
+        after - before < elapsed + 80.0,
+        "20 ms tick also rendered while capture owns the clock: {before} -> {after} in {elapsed:.1} ms"
+    );
+
+    let preserved = engine.preserve(&id).await.unwrap();
+    assert!(!preserved.file_sounding);
+    assert!(!preserved.audio_device_open);
+    assert_eq!(preserved.audio_backend, "null");
+    let resumed = engine.resume(&id).await.unwrap();
+    assert_eq!(resumed.layer, "file");
+    assert!(resumed.audio_device_open);
+    assert_eq!(resumed.audio_backend, "capture");
+    assert!(resumed.file_sounding);
+    assert!(!resumed.official_sounding);
+
+    let official = engine
+        .handoff_to_official(HandoffOfficial {
+            session_id: Some(id),
+            recording_id: Some("netease:1".into()),
+            preview: Some(true),
+            ..HandoffOfficial::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(official.layer, "official");
+    assert!(official.official_sounding && !official.file_sounding);
+    assert!(!official.audio_device_open);
+    assert_eq!(official.audio_backend, "null");
+    assert!(engine.exclusivity_ok().await);
+    let frozen = engine.captured_output().len();
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert_eq!(engine.captured_output().len(), frozen);
+}
+
+#[tokio::test]
+async fn auto_backend_names_a_real_device_or_stays_null() {
+    let dir = TempDir::new().unwrap();
+    let engine = open(dir.path()).await;
+    let a = dir.path().join("a.wav");
+    sine(&a, 440.0);
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(created.engine_running);
+    assert_eq!(created.buffer_ms, 10);
+    if created.audio_device_open {
+        assert!(
+            created.audio_backend.starts_with("cpal"),
+            "open device should name cpal, got {}",
+            created.audio_backend
+        );
+    } else {
+        assert_eq!(created.audio_backend, "null");
+    }
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    let playing = engine.state().await;
+    assert!(playing.file_sounding);
+    assert_eq!(playing.audio_device_open, created.audio_device_open);
+    assert_eq!(playing.audio_backend, created.audio_backend);
+    assert!(engine.exclusivity_ok().await);
 }
 
 async fn http(
