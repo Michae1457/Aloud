@@ -1,0 +1,167 @@
+//! Authentication types for Aloud.
+//!
+//! Implements types for NetEase Cloud Music Open Platform authentication.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Authentication status response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    /// Whether user is currently logged in.
+    pub logged_in: bool,
+    /// User info if logged in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<UserInfo>,
+    /// When the session expires (if logged in).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Whether AppID/PrivateKey are configured.
+    pub credentials_configured: bool,
+}
+
+/// User information from NetEase account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInfo {
+    /// NetEase user ID.
+    pub user_id: i64,
+    /// Display nickname.
+    pub nickname: String,
+    /// Avatar URL (if available).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    /// VIP type (0=none, 11=regular, 111=black).
+    pub vip_type: i32,
+}
+
+/// Login flow state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum LoginState {
+    /// Login not started.
+    Idle,
+    /// QR code generated, waiting for scan.
+    #[serde(rename_all = "camelCase")]
+    QrPending {
+        /// QR code data URL (base64 PNG).
+        qr_data_url: String,
+        /// QR code unique key for polling.
+        qr_key: String,
+        /// When this QR code expires.
+        expires_at: DateTime<Utc>,
+    },
+    /// QR scanned, waiting for confirmation.
+    #[serde(rename_all = "camelCase")]
+    QrScanned {
+        /// User avatar from scan (may be shown to confirm identity).
+        avatar_url: Option<String>,
+    },
+    /// Login successful.
+    Success {
+        /// User info.
+        user: UserInfo,
+    },
+    /// Login failed.
+    Failed {
+        /// Error code.
+        code: String,
+        /// Error message.
+        message: String,
+    },
+    /// Login cancelled by user.
+    Cancelled,
+}
+
+/// Request to start login flow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginStartRequest {
+    /// Login method (currently only "qr" supported).
+    #[serde(default = "default_login_method")]
+    pub method: LoginMethod,
+}
+
+fn default_login_method() -> LoginMethod {
+    LoginMethod::Qr
+}
+
+/// Supported login methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoginMethod {
+    /// QR code scan via NetEase Music app.
+    Qr,
+}
+
+/// Response from login start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginStartResponse {
+    /// Current login state.
+    pub state: LoginState,
+}
+
+/// Response from login wait (polling).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginWaitResponse {
+    /// Current login state.
+    pub state: LoginState,
+}
+
+/// Internal token storage (never exposed to UI).
+/// This struct is stored securely and contains sensitive data.
+#[derive(Debug, Clone)]
+pub struct AuthTokens {
+    /// Access token for API calls.
+    pub access_token: String,
+    /// Refresh token for session renewal.
+    pub refresh_token: String,
+    /// When access token expires.
+    pub access_expires_at: DateTime<Utc>,
+    /// When refresh token expires.
+    pub refresh_expires_at: DateTime<Utc>,
+    /// Associated user ID.
+    pub user_id: i64,
+}
+
+/// Credentials configuration (stored securely in keychain).
+#[derive(Debug, Clone)]
+pub struct AppCredentials {
+    /// NetEase Open Platform App ID.
+    pub app_id: String,
+    /// NetEase Open Platform Private Key.
+    pub private_key: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_auth_status_serialization() {
+        let status = AuthStatus {
+            logged_in: false,
+            user: None,
+            expires_at: None,
+            credentials_configured: false,
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains("loggedIn"));
+        assert!(json.contains("credentialsConfigured"));
+    }
+
+    #[test]
+    fn test_login_state_qr_pending() {
+        let state = LoginState::QrPending {
+            qr_data_url: "data:image/png;base64,test".to_string(),
+            qr_key: "abc123".to_string(),
+            expires_at: Utc::now(),
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""state":"qrPending""#));
+        assert!(json.contains("qrDataUrl"));
+    }
+}

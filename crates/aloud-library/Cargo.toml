@@ -1,0 +1,34 @@
+[package]
+name = "aloud-library"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aloud-types = { path = "../aloud-types" }
+
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+async-trait = { workspace = true }
+
+# Audio metadata extraction
+symphonia = { workspace = true }
+lofty = { workspace = true }
+
+# Hashing for deduplication
+sha2 = "0.10"
+hex = "0.4"
+
+# Path handling
+walkdir = "2.4"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
