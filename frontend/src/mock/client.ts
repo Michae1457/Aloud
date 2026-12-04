@@ -363,11 +363,20 @@ export function createMockApiClient(): AloudApiClient {
     },
     timeMachine: {
       getYears: async () => [2026, 2025, 2024],
-      getMonths: async () =>
-        Array.from({ length: 12 }, (_, i) => ({
+      getMonths: async (year) => {
+        const shanghai = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+        }).formatToParts(new Date());
+        const todayY = Number(shanghai.find((p) => p.type === 'year')?.value);
+        const todayM = Number(shanghai.find((p) => p.type === 'month')?.value);
+        const maxMonth = year > todayY ? 0 : year === todayY ? todayM : 12;
+        return Array.from({ length: maxMonth }, (_, i) => ({
           month: i + 1,
-          hasRecords: i >= 8,
-        })),
+          hasRecords: false,
+        }));
+      },
       getHistory: async (year, month) => {
         await delay(100);
         return createMockMonthHistory(year, month);

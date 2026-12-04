@@ -30,17 +30,13 @@ export function Sidebar() {
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => setCurrentView(item.id)}
                 className={clsx(
-                  'relative w-full text-left pl-3 pr-3 py-2 rounded-md text-sm transition-colors whitespace-nowrap',
-                  active
-                    ? 'bg-accent-muted text-text-primary font-medium'
-                    : 'text-text-secondary hover:text-text-primary hover:bg-bg-hover'
+                  'nav-item w-full text-left text-sm transition-colors',
+                  active && 'on'
                 )}
               >
-                {active && (
-                  <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-accent" />
-                )}
                 {item.label}
               </button>
             );
@@ -49,8 +45,9 @@ export function Sidebar() {
 
         <div className="px-3 py-2">
           <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
-            className="w-full text-left px-3 py-2 rounded-md text-sm text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors"
+            className="w-full text-left px-3 py-2 rounded-md text-sm text-text-secondary hover:text-text-primary transition-colors"
           >
             设置
           </button>

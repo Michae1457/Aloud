@@ -151,6 +151,47 @@ html, body {
   letter-spacing: -0.055em;
 }
 
+/* Sidebar nav — reserved ivory bar slot, no selected wash */
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-weight: 400;
+  background: transparent;
+  white-space: nowrap;
+  box-shadow: none;
+  text-shadow: none;
+  outline: none;
+}
+
+.nav-item::before {
+  content: '';
+  width: 3px;
+  height: 12px;
+  border-radius: 1px;
+  flex: none;
+  background: transparent;
+}
+
+.nav-item.on {
+  color: var(--text-primary);
+  font-weight: 560;
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+.nav-item.on::before {
+  background: var(--accent-primary);
+}
+
+.nav-item:hover:not(.on) {
+  color: var(--text-primary);
+}
+
 input, button, select, textarea {
   font-family: inherit;
 }
@@ -242,4 +283,30 @@ button:disabled {
   width: 2px;
   border-radius: 1px;
   background: var(--accent-primary);
+}
+
+/* Time Machine — compact empty days vs editorial recorded days */
+.tm-day-empty {
+  min-height: 32px;
+  height: 34px;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.tm-day-empty-dt {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.tm-day-empty-wk {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.tm-day-empty-hint {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
 }

@@ -12,6 +12,14 @@ import type { ListenRelationshipDto } from '@/api/client';
 import { Cover } from '@/components/ui/Cover';
 import { RecordSourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import {
+  daysInMonth,
+  getShanghaiDateParts,
+  isAfterShanghaiToday,
+  previousMonth,
+  shanghaiDayOfWeek,
+  type ShanghaiDateParts,
+} from '@/lib/shanghaiDate';
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -19,11 +27,43 @@ function formatMonthChinese(month: number): string {
   return `${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][month - 1]}月`;
 }
 
+function emptyDay(year: number, month: number, day: number): DayHistory {
+  return {
+    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    year,
+    month,
+    day,
+    dayOfWeek: shanghaiDayOfWeek(year, month, day),
+    records: [],
+    hasOfficialRecords: false,
+  };
+}
+
+/** Merge API days with a full scaffold so empty dates stay visible and scannable. */
+function scaffoldMonthDays(
+  year: number,
+  month: number,
+  apiDays: DayHistory[],
+  today: ShanghaiDateParts
+): DayHistory[] {
+  const byDate = new Map(apiDays.map((d) => [d.date, d]));
+  const lastDay = daysInMonth(year, month);
+  const days: DayHistory[] = [];
+
+  for (let day = lastDay; day >= 1; day--) {
+    if (isAfterShanghaiToday(year, month, day, today)) continue;
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    days.push(byDate.get(date) ?? emptyDay(year, month, day));
+  }
+
+  return days;
+}
+
 export function TimeMachineView() {
-  const today = new Date();
-  const [years, setYears] = useState<number[]>([today.getFullYear()]);
-  const [selectedYear, setSelectedYear] = useState(today.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(today.getMonth() + 1);
+  const today = useMemo(() => getShanghaiDateParts(), []);
+  const [years, setYears] = useState<number[]>([today.year]);
+  const [selectedYear, setSelectedYear] = useState(today.year);
+  const [selectedMonth, setSelectedMonth] = useState(today.month);
   const [months, setMonths] = useState<
     Array<{ month: number; hasRecords: boolean }>
   >([]);
@@ -37,37 +77,60 @@ export function TimeMachineView() {
       try {
         const api = getApiClient();
         const list = await api.timeMachine.getYears();
-        if (list.length) {
-          setYears(list);
-          if (!list.includes(selectedYear)) {
-            setSelectedYear(list[0]);
-          }
+        const merged = Array.from(new Set([today.year, ...list])).sort((a, b) => b - a);
+        setYears(merged);
+        if (!merged.includes(selectedYear)) {
+          setSelectedYear(today.year);
+          setSelectedMonth(today.month);
         }
       } catch {
-        // keep default year
+        setYears([today.year]);
       }
     };
     void loadYears();
-  }, [selectedYear]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [today.year, today.month]);
 
   useEffect(() => {
     const loadMonths = async () => {
       try {
         const api = getApiClient();
         const list = await api.timeMachine.getMonths(selectedYear);
-        setMonths(list);
-        const withRecords = list.filter((m) => m.hasRecords).map((m) => m.month);
-        if (withRecords.length && !withRecords.includes(selectedMonth)) {
-          setSelectedMonth(withRecords[withRecords.length - 1]);
+        const maxMonth =
+          selectedYear > today.year
+            ? 0
+            : selectedYear === today.year
+              ? today.month
+              : 12;
+        // Never offer months after the Shanghai current month.
+        const capped = (list.length
+          ? list
+          : Array.from({ length: maxMonth }, (_, i) => ({
+              month: i + 1,
+              hasRecords: false,
+            }))
+        ).filter((m) => m.month <= maxMonth);
+        setMonths(capped);
+        // Stay on today's month — do not jump to a month that happens to have records.
+        if (selectedYear === today.year && selectedMonth > today.month) {
+          setSelectedMonth(today.month);
+        } else if (capped.length && !capped.some((m) => m.month === selectedMonth)) {
+          setSelectedMonth(capped[capped.length - 1]?.month ?? today.month);
         }
       } catch {
-        setMonths([]);
+        const maxMonth = selectedYear === today.year ? today.month : 12;
+        setMonths(
+          Array.from({ length: maxMonth }, (_, i) => ({
+            month: i + 1,
+            hasRecords: false,
+          }))
+        );
       }
     };
     void loadMonths();
-    // selectedMonth intentionally omitted — only re-pick when year/months change
+    // selectedMonth intentionally omitted — only re-cap when year changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedYear]);
+  }, [selectedYear, today.year, today.month]);
 
   useEffect(() => {
     const loadHistory = async () => {
@@ -76,33 +139,68 @@ export function TimeMachineView() {
       try {
         const api = getApiClient();
         const reachable = await api.readiness.listenReachable();
+        let monthDays: DayHistory[] = [];
         if (!reachable) {
-          setHistory([]);
-          setModuleHint(
-            'Time Machine 模块暂不可达。启动 aloud-listen 后，这里会显示本机账本与官方记录。'
-          );
-          return;
+          monthDays = [];
+        } else {
+          // Exact Nolan path: GET /v1/listen/time-machine/days?year=&month=
+          monthDays = await api.timeMachine.getHistory(selectedYear, selectedMonth);
         }
-        // Exact Nolan path: GET /v1/listen/time-machine/days?year=&month=
-        const data = await api.timeMachine.getHistory(selectedYear, selectedMonth);
-        setHistory(data);
+
+        const scaffolded = scaffoldMonthDays(
+          selectedYear,
+          selectedMonth,
+          monthDays,
+          today
+        );
+
+        // Current month (even when the ledger is empty): continue into the
+        // previous month with compact empty days — never jump to a random month.
+        const isCurrentMonth =
+          selectedYear === today.year && selectedMonth === today.month;
+        if (isCurrentMonth) {
+          const prev = previousMonth(selectedYear, selectedMonth);
+          let prevApi: DayHistory[] = [];
+          if (reachable) {
+            try {
+              prevApi = await api.timeMachine.getHistory(prev.year, prev.month);
+            } catch {
+              prevApi = [];
+            }
+          }
+          const prevScaffold = scaffoldMonthDays(prev.year, prev.month, prevApi, today);
+          setHistory([...scaffolded, ...prevScaffold]);
+        } else {
+          setHistory(scaffolded);
+        }
       } catch {
-        setHistory([]);
-        setModuleHint('加载听歌史失败。确认 aloud-listen 已启动。');
+        const scaffolded = scaffoldMonthDays(selectedYear, selectedMonth, [], today);
+        setHistory(scaffolded);
+        setModuleHint('加载听歌史失败。');
       } finally {
         setLoading(false);
       }
     };
 
-    loadHistory();
-  }, [selectedYear, selectedMonth]);
+    void loadHistory();
+  }, [selectedYear, selectedMonth, today]);
 
   const groupedByMonth = useMemo(() => {
-    const groups: Record<string, DayHistory[]> = {};
+    const groups: { key: string; year: number; month: number; days: DayHistory[] }[] =
+      [];
+    const order: string[] = [];
+    const map: Record<string, DayHistory[]> = {};
     history.forEach((day) => {
       const key = `${day.year}-${day.month}`;
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(day);
+      if (!map[key]) {
+        map[key] = [];
+        order.push(key);
+      }
+      map[key].push(day);
+    });
+    order.forEach((key) => {
+      const [year, month] = key.split('-').map(Number);
+      groups.push({ key, year, month, days: map[key] });
     });
     return groups;
   }, [history]);
@@ -134,92 +232,79 @@ export function TimeMachineView() {
         </p>
       </header>
 
-      <div className="flex-shrink-0 px-6 pb-4 flex flex-col gap-3">
-        <div className="flex items-center gap-4 flex-wrap">
-          <div className="flex items-center gap-2">
-            {years.map((year) => (
-              <button
-                key={year}
-                onClick={() => setSelectedYear(year)}
-                className={clsx(
-                  'px-3 py-1 rounded text-sm transition-colors',
-                  selectedYear === year
-                    ? 'bg-accent-muted text-accent font-medium'
-                    : 'text-text-secondary hover:text-text-primary'
-                )}
-              >
-                {year}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-1 text-sm">
-            <span className="inline-flex items-center gap-1 text-accent">
-              <span className="w-2 h-2 rounded-full bg-accent" />
-              官方记录
-            </span>
-            <span className="mx-2 text-text-muted">·</span>
-            <span className="inline-flex items-center gap-1 text-text-secondary">
-              <span className="w-2 h-2 rounded-full bg-text-tertiary" />
-              本应用记下的
-            </span>
-          </div>
-        </div>
-        {months.length > 0 && (
-          <div className="flex items-center gap-1 flex-wrap">
-            {months.map(({ month, hasRecords }) => (
-              <button
-                key={month}
-                type="button"
-                onClick={() => setSelectedMonth(month)}
-                className={clsx(
-                  'px-2.5 py-1 rounded text-xs transition-colors',
-                  selectedMonth === month
-                    ? 'bg-accent-muted text-accent font-medium'
-                    : hasRecords
-                      ? 'text-text-secondary hover:text-text-primary'
-                      : 'text-text-muted/60'
-                )}
-              >
-                {formatMonthChinese(month)}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      <div className="flex-1 min-h-0 flex">
+        <aside className="flex-shrink-0 w-14 pl-6 pr-2 pt-1 flex flex-col gap-3">
+          {years.map((year) => (
+            <button
+              key={year}
+              type="button"
+              onClick={() => {
+                setSelectedYear(year);
+                if (year === today.year) {
+                  setSelectedMonth(today.month);
+                } else if (year < today.year) {
+                  setSelectedMonth(12);
+                }
+              }}
+              className={clsx(
+                'text-left text-sm transition-colors tabular-nums',
+                selectedYear === year
+                  ? 'text-text-primary font-medium'
+                  : 'text-text-muted hover:text-text-secondary'
+              )}
+            >
+              {year}
+            </button>
+          ))}
+        </aside>
 
-      <div className="flex-1 overflow-auto px-6 pb-6">
-        {moduleHint && (
-          <p className="text-sm text-text-muted mb-4">{moduleHint}</p>
-        )}
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="animate-spin w-6 h-6 border-2 border-accent border-t-transparent rounded-full" />
-          </div>
-        ) : (
-          <div className="space-y-8">
-            {Object.entries(groupedByMonth)
-              .sort(([a], [b]) => b.localeCompare(a))
-              .map(([monthKey, days]) => {
-                const [year, month] = monthKey.split('-').map(Number);
-                return (
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {months.length > 1 && (
+            <div className="flex-shrink-0 px-6 pb-3 flex items-center gap-1 flex-wrap">
+              {months.map(({ month, hasRecords }) => (
+                <button
+                  key={month}
+                  type="button"
+                  onClick={() => setSelectedMonth(month)}
+                  className={clsx(
+                    'px-2.5 py-1 rounded text-xs transition-colors',
+                    selectedMonth === month
+                      ? 'text-text-primary font-medium'
+                      : hasRecords
+                        ? 'text-text-secondary hover:text-text-primary'
+                        : 'text-text-muted'
+                  )}
+                >
+                  {formatMonthChinese(month)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-auto px-6 pb-6">
+            {moduleHint && (
+              <p className="text-sm text-text-muted mb-4">{moduleHint}</p>
+            )}
+            {loading ? (
+              <div className="flex items-center justify-center py-12">
+                <div className="animate-spin w-6 h-6 border-2 border-accent border-t-transparent rounded-full" />
+              </div>
+            ) : (
+              <div className="space-y-8">
+                {groupedByMonth.map(({ key, year, month, days }) => (
                   <MonthSection
-                    key={monthKey}
+                    key={key}
                     year={year}
                     month={month}
                     days={days}
-                    isCurrentMonth={
-                      year === today.getFullYear() && month === today.getMonth() + 1
-                    }
                     today={today}
                     onSelectDay={setSelectedDay}
                   />
-                );
-              })}
-            {!moduleHint && Object.keys(groupedByMonth).length === 0 && (
-              <p className="text-sm text-text-muted">这个月还没有记录。</p>
+                ))}
+              </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -234,23 +319,37 @@ function MonthSection({
   year: number;
   month: number;
   days: DayHistory[];
-  isCurrentMonth: boolean;
-  today: Date;
+  today: ShanghaiDateParts;
   onSelectDay: (day: DayHistory) => void;
 }) {
   const sortedDays = [...days].sort((a, b) => b.day - a.day);
+  const hasAnyRecords = sortedDays.some((d) => d.records.length > 0);
 
   return (
     <div>
-      <h2 className="text-3xl font-semibold text-text-primary mb-4">
+      <h2 className="text-3xl font-semibold text-text-primary mb-2">
         {formatMonthChinese(month)}
       </h2>
-      <div className="space-y-1">
+      {hasAnyRecords && (
+        <div className="flex items-center gap-1 text-sm mb-4">
+          <span className="inline-flex items-center gap-1 text-accent">
+            <span className="w-2 h-2 rounded-full bg-accent" />
+            官方记录
+          </span>
+          <span className="mx-2 text-text-muted">·</span>
+          <span className="inline-flex items-center gap-1 text-text-secondary">
+            <span className="w-2 h-2 rounded-full bg-text-tertiary" />
+            本应用记下的
+          </span>
+        </div>
+      )}
+      {!hasAnyRecords && <div className="mb-3" />}
+      <div>
         {sortedDays.map((day) => {
           const isToday =
-            day.year === today.getFullYear() &&
-            day.month === today.getMonth() + 1 &&
-            day.day === today.getDate();
+            day.year === today.year &&
+            day.month === today.month &&
+            day.day === today.day;
 
           return (
             <DayRow
@@ -277,17 +376,32 @@ function DayRow({
 }) {
   const hasRecords = day.records.length > 0;
 
+  if (!hasRecords) {
+    return (
+      <div className="tm-day-empty flex items-center gap-3 border-b border-border-subtle">
+        <div className="flex items-baseline gap-2 min-w-[96px]">
+          <span className="tm-day-empty-dt tabular-nums">{day.day}</span>
+          <span className="tm-day-empty-wk text-text-muted">
+            {WEEKDAYS[day.dayOfWeek]}
+            {isToday ? ' · 今天' : ''}
+          </span>
+        </div>
+        <span className="tm-day-empty-hint">
+          {isToday ? '还没有这一天的记录' : '没有记录'}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={clsx(
-        'flex items-start gap-6 py-3 rounded-lg transition-colors',
-        hasRecords && 'cursor-pointer hover:bg-bg-hover',
-        !hasRecords && 'opacity-60'
-      )}
+      className="flex items-start gap-6 py-3 rounded-lg transition-colors cursor-pointer hover:bg-bg-hover"
       onClick={onClick}
     >
       <div className="w-16 flex-shrink-0">
-        <div className="text-3xl font-semibold text-text-primary">{day.day}</div>
+        <div className="text-[22px] font-semibold text-text-primary leading-tight tabular-nums">
+          {day.day}
+        </div>
         <div className="text-sm text-text-secondary">
           {WEEKDAYS[day.dayOfWeek]}
           {isToday && <span className="ml-1">· 今天</span>}
@@ -295,22 +409,14 @@ function DayRow({
       </div>
 
       <div className="flex-1">
-        {hasRecords ? (
-          <div className="space-y-2">
-            {day.records.slice(0, 3).map((record) => (
-              <RecordRow key={record.id} record={record} />
-            ))}
-            {day.records.length > 3 && (
-              <div className="text-sm text-text-muted">
-                还有 {day.records.length - 3} 首
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="text-text-muted text-sm py-2">
-            {isToday ? '还没有这一天的记录' : '没有记录'}
-          </div>
-        )}
+        <div className="space-y-2">
+          {day.records.slice(0, 3).map((record) => (
+            <RecordRow key={record.id} record={record} />
+          ))}
+          {day.records.length > 3 && (
+            <div className="text-sm text-text-muted">还有 {day.records.length - 3} 首</div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -319,18 +425,12 @@ function DayRow({
 function RecordRow({ record }: { record: ListeningRecord }) {
   return (
     <div className="flex items-center gap-3">
-      <Cover
-        src={record.track.coverUrl}
-        alt={record.track.title}
-        size="sm"
-      />
+      <Cover src={record.track.coverUrl} alt={record.track.title} size="sm" />
       <div className="flex-1 min-w-0">
         <span className="text-text-primary">{record.track.title}</span>
         <span className="text-text-secondary ml-2">{record.track.artist}</span>
         {record.playCount > 1 && (
-          <span className="text-text-muted text-sm ml-2">
-            · 当天最常听
-          </span>
+          <span className="text-text-muted text-sm ml-2">· 当天最常听</span>
         )}
       </div>
       <RecordSourceBadge source={record.source} />
@@ -367,8 +467,9 @@ function DayDetailView({
     tasteOverride?.message ??
     (!day.hasOfficialRecords ? PLAY_TASTE_LOCKED : null);
 
-  const mostPlayed = day.records.reduce((max, r) =>
-    r.playCount > (max?.playCount || 0) ? r : max, day.records[0]
+  const mostPlayed = day.records.reduce(
+    (max, r) => (r.playCount > (max?.playCount || 0) ? r : max),
+    day.records[0]
   );
 
   useEffect(() => {
@@ -377,10 +478,7 @@ function DayDetailView({
     (async () => {
       try {
         const api = getApiClient();
-        const data = await api.timeMachine.getRelationship(
-          mostPlayed.workId!,
-          day.date
-        );
+        const data = await api.timeMachine.getRelationship(mostPlayed.workId!, day.date);
         if (!cancelled) setRelationship(data);
       } catch {
         if (!cancelled) setRelationship(null);
@@ -402,8 +500,7 @@ function DayDetailView({
         setTasteOverride({
           locked: true,
           message:
-            result.code === NO_OFFICIAL_PLAYABLE ||
-            result.reason?.includes('干净壳')
+            result.code === NO_OFFICIAL_PLAYABLE || result.reason?.includes('干净壳')
               ? result.reason || PLAY_TASTE_LOCKED
               : result.reason || PLAY_TASTE_LOCKED,
         });
@@ -432,7 +529,8 @@ function DayDetailView({
             <h1 className="text-2xl font-semibold text-text-primary">Time Machine</h1>
           </div>
           <p className="text-sm text-text-secondary">
-            {day.year} 年 {day.month} 月 {day.day} 日 · {WEEKDAYS[day.dayOfWeek]} · 官方记录与本应用记下的已分开标明
+            {day.year} 年 {day.month} 月 {day.day} 日 · {WEEKDAYS[day.dayOfWeek]} ·
+            官方记录与本应用记下的已分开标明
           </p>
         </div>
         <Button variant="text" size="sm" onClick={onBack}>
