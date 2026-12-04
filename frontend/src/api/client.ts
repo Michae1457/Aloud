@@ -24,6 +24,7 @@ import {
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
   OFFICIAL_PLAYBACK_NOT_READY,
+  QUOTA_EXCEEDED_NOTICE,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
   coreDelete,
@@ -324,6 +325,13 @@ export async function createApiClient(
   // Hayden official-shell events → core root WS /ws
   // Wesley After Hours waveforms / engine.state → file-engine /v1/ws
   const coreWs = new MultiplexWs(resolved.coreWs, { role: 'core' });
+  let officialQuotaStopped = false;
+  coreWs.on('quota.status', (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const exceeded = (payload as { exceeded?: boolean }).exceeded;
+    if (exceeded === true) officialQuotaStopped = true;
+    if (exceeded === false) officialQuotaStopped = false;
+  });
   const engineWs = new MultiplexWs(resolved.fileEngineWs, {
     role: 'file-engine',
   });
@@ -349,8 +357,7 @@ export async function createApiClient(
   async function fetchOfficialTrack(trackId: string): Promise<OfficialTrackDto | null> {
     if (trackCache.has(trackId)) return trackCache.get(trackId)!;
     try {
-      const track = await coreGet<OfficialTrackDto>(
-        core,
+      const track = await officialCoreGet<OfficialTrackDto>(
         `/v1/catalog/track/${encodeURIComponent(trackId)}`
       );
       trackCache.set(trackId, track);
@@ -423,9 +430,44 @@ export async function createApiClient(
     playerPollTimer = null;
   }
 
+  function quotaStoppedError(): ApiRequestError {
+    return new ApiRequestError(403, {
+      code: 'QUOTA_EXCEEDED',
+      message: QUOTA_EXCEEDED_NOTICE,
+    });
+  }
+
+  function noteQuota(error: unknown): void {
+    if (!(error instanceof ApiRequestError)) return;
+    const blob = `${error.code}\n${error.message}`;
+    if (
+      error.code === 'QUOTA_EXCEEDED' ||
+      blob.includes('QUOTA_EXCEEDED') ||
+      blob.includes('请求总量超限') ||
+      error.message.includes(QUOTA_EXCEEDED_NOTICE)
+    ) {
+      officialQuotaStopped = true;
+    }
+  }
+
+  function assertOfficialQuotaOpen(): void {
+    if (officialQuotaStopped) throw quotaStoppedError();
+  }
+
+  async function officialCoreGet<T>(path: string): Promise<T> {
+    assertOfficialQuotaOpen();
+    try {
+      return await coreGet<T>(core, path);
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
+    }
+  }
+
   function schedulePlayerPoll() {
     stopPlayerPoll();
-    if (playerSubscribers <= 0) return;
+    if (officialQuotaStopped || playerSubscribers <= 0) return;
     const mode = lastPlayerState?.state;
     const delay =
       mode === 'playing' || mode === 'buffering'
@@ -571,20 +613,27 @@ export async function createApiClient(
    * seek / next / previous / queue replace. Desktop IPC when present, else HTTP.
    */
   async function officialPlayerGet<T>(action: 'state' | 'queue'): Promise<T> {
-    if (isTauriShell()) {
-      try {
-        const raw = await invokeOfficialPlayer(action);
-        return unwrapCore<T>(raw, coreEnvelopeStatus(raw));
-      } catch (error) {
-        if (error instanceof ApiRequestError) throw error;
+    assertOfficialQuotaOpen();
+    try {
+      if (isTauriShell()) {
+        try {
+          const raw = await invokeOfficialPlayer(action);
+          return unwrapCore<T>(raw, coreEnvelopeStatus(raw));
+        } catch (error) {
+          if (error instanceof ApiRequestError) throw error;
+        }
       }
+      return await coreGet<T>(
+        core,
+        action === 'state'
+          ? '/v1/official-player/state'
+          : '/v1/official-player/queue'
+      );
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
     }
-    return coreGet<T>(
-      core,
-      action === 'state'
-        ? '/v1/official-player/state'
-        : '/v1/official-player/queue'
-    );
   }
 
   async function officialPlayerPost(
@@ -610,10 +659,17 @@ export async function createApiClient(
           : action === 'queue_replace'
             ? '/v1/official-player/queue'
             : `/v1/official-player/${action}`;
-    await preferIpc(
-      () => invokeOfficialPlayer(action, body),
-      () => corePost(core, path, body ?? {})
-    );
+    assertOfficialQuotaOpen();
+    try {
+      await preferIpc(
+        () => invokeOfficialPlayer(action, body),
+        () => corePost(core, path, body ?? {})
+      );
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
+    }
   }
 
   async function resolvePracticeSessionId(): Promise<string | null> {
@@ -843,8 +899,7 @@ export async function createApiClient(
         limit: String(limit),
         offset: '0',
       });
-      const dto = await coreGet<CatalogSearchResponseDto>(
-        core,
+      const dto = await officialCoreGet<CatalogSearchResponseDto>(
         `/v1/catalog/search?${params.toString()}`
       );
       for (const track of dto.tracks) {
@@ -853,7 +908,7 @@ export async function createApiClient(
       return mapCatalogSearch(dto);
     },
     async listPlaylists() {
-      return coreGet<PlaylistListResponseDto>(core, '/v1/catalog/playlists');
+      return officialCoreGet<PlaylistListResponseDto>('/v1/catalog/playlists');
     },
     async getPlaylistTracks(playlistId) {
       const id = playlistId.trim();
@@ -863,8 +918,7 @@ export async function createApiClient(
           message: 'Playlist id is required',
         });
       }
-      const dto = await coreGet<PlaylistTracksResponseDto>(
-        core,
+      const dto = await officialCoreGet<PlaylistTracksResponseDto>(
         `/v1/catalog/playlists/${encodeURIComponent(id)}`
       );
       for (const track of dto.tracks) {
@@ -873,8 +927,7 @@ export async function createApiClient(
       return dto;
     },
     async dailyRecommend() {
-      const dto = await coreGet<DailyRecommendResponseDto>(
-        core,
+      const dto = await officialCoreGet<DailyRecommendResponseDto>(
         '/v1/catalog/daily-recommend'
       );
       for (const track of dto.tracks) {
@@ -890,8 +943,7 @@ export async function createApiClient(
           message: 'Track id is required for lyrics',
         });
       }
-      return coreGet<TrackLyricsResponseDto>(
-        core,
+      return officialCoreGet<TrackLyricsResponseDto>(
         `/v1/catalog/tracks/${encodeURIComponent(id)}/lyrics`
       );
     },

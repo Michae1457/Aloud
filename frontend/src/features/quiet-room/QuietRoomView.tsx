@@ -7,7 +7,7 @@ import {
   CATALOG_SEARCH_NEXT_STEP,
   CATALOG_SEARCH_PENDING,
   STREAM_REJECTED_NEXT_STEP,
-  officialShellNotice,
+  officialShellFeedback,
 } from '@/api';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
@@ -27,12 +27,12 @@ export function QuietRoomView() {
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
+  const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchHint, setSearchHint] = useState<string | null>(null);
-  const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const api = getApiClient();
@@ -73,15 +73,17 @@ export function QuietRoomView() {
   }, []);
 
   const handlePlayTrack = async (track: Track) => {
-    setPlaybackNotice(null);
+    setPlayerNotice(null);
     try {
       await getApiClient().player.playTrack(track.id, track.sourceId);
     } catch (error) {
-      setPlaybackNotice(
-        officialShellNotice(error) ??
+      const feedback = officialShellFeedback(error);
+      setPlayerNotice(
+        feedback?.message ??
           (error instanceof ApiRequestError && error.code === 'UNREACHABLE'
             ? '连不上本机播放服务。确认应用已启动后再试一次。'
-            : '这首没有开始播放。再试一次。')
+            : '这首没有开始播放。再试一次。'),
+        feedback?.action ?? null
       );
     }
   };
@@ -140,9 +142,6 @@ export function QuietRoomView() {
           )}
         </div>
       </header>
-      {playbackNotice && (
-        <p className="px-6 pb-2 text-sm text-text-muted">{playbackNotice}</p>
-      )}
 
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {searchQuery && searchResults ? (

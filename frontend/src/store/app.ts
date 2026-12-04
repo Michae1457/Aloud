@@ -13,9 +13,16 @@ interface AppState {
   engineSwitching: boolean;
   engineSwitchHint: string | null;
   teachTrack: Track | null;
+  settingsOpen: boolean;
+  /** One line on the player bar. `relogin` opens Settings official login. */
+  playerNotice: string | null;
+  playerNoticeAction: 'relogin' | null;
   
   setTheme: (theme: Theme) => void;
   setCurrentView: (view: View) => void;
+  openSettings: () => void;
+  closeSettings: () => void;
+  setPlayerNotice: (message: string | null, action?: 'relogin' | null) => void;
   setOverlayView: (view: OverlayView) => void;
   openParallelLives: (trackId: string) => void;
   closeParallelLives: () => void;
@@ -34,8 +41,16 @@ export const useAppStore = create<AppState>((set) => ({
   engineSwitching: false,
   engineSwitchHint: null,
   teachTrack: null,
+  settingsOpen: false,
+  playerNotice: null,
+  playerNoticeAction: null,
 
   setTheme: (theme) => set({ theme }),
+
+  openSettings: () => set({ settingsOpen: true }),
+  closeSettings: () => set({ settingsOpen: false }),
+  setPlayerNotice: (playerNotice, playerNoticeAction = null) =>
+    set({ playerNotice, playerNoticeAction: playerNotice ? playerNoticeAction : null }),
   
   setCurrentView: (currentView) => set({ currentView, overlayView: null }),
   

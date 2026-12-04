@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
-import { ApiRequestError, getApiClient, officialShellNotice } from '@/api';
+import { ApiRequestError, getApiClient, officialShellFeedback } from '@/api';
+import { Fader } from '@/features/after-hours/components/Fader';
 import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
@@ -25,20 +26,23 @@ export function OfficialPlayerBar() {
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
-  const engineSwitchHint = useAppStore((s) => s.engineSwitchHint);
+  const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
   const scrobbleRef = useRef<ScrobbleSession | null>(null);
-  const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
 
   const hasAfterHoursSession = Boolean(deckA.track || deckB.track);
 
   const runOfficial = async (action: () => Promise<void>) => {
-    setPlaybackNotice(null);
+    setPlayerNotice(null);
     try {
       await action();
     } catch (error) {
-      setPlaybackNotice(commandNotice(error));
+      const feedback = officialShellFeedback(error);
+      setPlayerNotice(
+        feedback?.message ?? commandNotice(error),
+        feedback?.action ?? null
+      );
     }
   };
 
@@ -102,35 +106,13 @@ export function OfficialPlayerBar() {
   const handleVolume = (volume: number) =>
     runOfficial(() => getApiClient().player.setVolume(volume));
 
-  const handleSeek = async (_position: number) => {
-    // Hayden: do not call /v1/official-player/seek (console check pending).
-    void _position;
-    const { setEngineSwitching } = useAppStore.getState();
-    setEngineSwitching(
-      false,
-      '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 seek。'
-    );
-    setTimeout(() => setEngineSwitching(false, null), 2400);
-  };
+  const handleSeek = (position: number) =>
+    runOfficial(() => getApiClient().player.seek(position));
 
-  const handlePrev = () => {
-    // No previous-track API. Restart uses play when this track is already loaded.
-    const track = state.currentTrack;
-    if (!track) return;
-    return runOfficial(() =>
-      getApiClient().player.playTrack(track.id, track.sourceId)
-    );
-  };
+  const handlePrev = () =>
+    runOfficial(() => getApiClient().player.previous());
 
-  const handleNext = () =>
-    runOfficial(async () => {
-      // No next-track API in this set. If a queue item is already loaded, play it.
-      const api = getApiClient();
-      const queue = await api.queue.getQueue();
-      const next = queue[0]?.track;
-      if (!next) return;
-      await api.player.playTrack(next.id, next.sourceId);
-    });
+  const handleNext = () => runOfficial(() => getApiClient().player.next());
 
   const handlePutOnDeckA = async () => {
     if (!state.currentTrack) return;
@@ -147,9 +129,9 @@ export function OfficialPlayerBar() {
       setActiveEngine('file');
       setCurrentView('after-hours');
     } catch (error) {
-      const notice = officialShellNotice(error);
-      if (notice) {
-        setPlaybackNotice(notice);
+      const feedback = officialShellFeedback(error);
+      if (feedback) {
+        setPlayerNotice(feedback.message, feedback.action ?? null);
         return;
       }
       openTeachStructure(state.currentTrack);
@@ -171,11 +153,6 @@ export function OfficialPlayerBar() {
   if (!state.currentTrack) {
     return (
       <div className="bg-bg-elevated border-t border-border-subtle">
-        {(playbackNotice || engineSwitchHint) && (
-          <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
-            {playbackNotice || engineSwitchHint}
-          </div>
-        )}
         <div className="h-20 flex items-center justify-center">
           <span className="text-text-muted text-sm">选择一首歌开始播放</span>
         </div>
@@ -187,12 +164,6 @@ export function OfficialPlayerBar() {
 
   return (
     <div className="bg-bg-elevated border-t border-border-subtle">
-      {(playbackNotice || engineSwitchHint) && (
-        <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
-          {playbackNotice || engineSwitchHint}
-        </div>
-      )}
-
       <div className="h-20 flex items-center px-4 gap-4">
         <div className="flex items-center gap-3 w-64 flex-shrink-0">
           <Cover
@@ -296,12 +267,10 @@ export function OfficialPlayerBar() {
 }
 
 function commandNotice(error: unknown): string {
-  return (
-    officialShellNotice(error) ??
-    (error instanceof ApiRequestError && error.code === 'UNREACHABLE'
-      ? '连不上本机播放服务。确认应用已启动后再试一次。'
-      : '播放没有开始。再试一次。')
-  );
+  if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+    return '连不上本机播放服务。确认应用已启动后再试一次。';
+  }
+  return '播放没有开始。再试一次。';
 }
 
 function VolumeControl({
@@ -313,28 +282,25 @@ function VolumeControl({
 }) {
   const [draft, setDraft] = useState<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const shown = draft ?? Math.round(Math.min(1, Math.max(0, volume || 0)) * 100);
+  const shown = draft ?? Math.min(1, Math.max(0, volume || 0));
 
   return (
-    <label className="flex items-center gap-1.5 text-text-secondary">
+    <div className="flex items-center gap-1.5 text-text-secondary" role="group" aria-label="音量">
       <span className="text-xs">音量</span>
-      <input
-        type="range"
-        min={0}
-        max={100}
+      <Fader
+        orientation="horizontal"
         value={shown}
-        aria-label="音量"
-        className="w-16"
-        onChange={(event) => {
-          const next = Number(event.target.value);
+        min={0}
+        max={1}
+        width={16}
+        height={84}
+        onChange={(next) => {
           setDraft(next);
           if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => onVolume(next / 100), 120);
+          timer.current = setTimeout(() => onVolume(next), 120);
         }}
-        onPointerUp={() => setDraft(null)}
-        onBlur={() => setDraft(null)}
       />
-    </label>
+    </div>
   );
 }
 

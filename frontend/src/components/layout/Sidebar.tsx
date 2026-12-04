@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import { clsx } from 'clsx';
 import { useAppStore, type View } from '@/store/app';
 import { SettingsPanel } from './SettingsPanel';
@@ -14,7 +13,9 @@ const NAV_ITEMS: { id: View; label: string }[] = [
 export function Sidebar() {
   const currentView = useAppStore((s) => s.currentView);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const closeSettings = useAppStore((s) => s.closeSettings);
 
   return (
     <>
@@ -46,7 +47,7 @@ export function Sidebar() {
         <div className="px-3 pb-4">
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings()}
             className="w-full text-left px-[19px] py-2 text-sm text-[#C6C6CC] hover:text-text-primary transition-colors"
           >
             设置
@@ -54,7 +55,7 @@ export function Sidebar() {
         </div>
       </aside>
 
-      <SettingsPanel isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsPanel isOpen={settingsOpen} onClose={closeSettings} />
     </>
   );
 }

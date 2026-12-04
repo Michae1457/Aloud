@@ -6,11 +6,6 @@ export const STREAM_NOT_ALLOWED_IN_FILE_ENGINE = 'STREAM_NOT_ALLOWED_IN_FILE_ENG
 export const STREAM_REJECTED_NEXT_STEP =
   '文件引擎只接受你自己的本地或已挂载文件，不接收流媒体。请添加用户拥有的文件后再上盘。';
 
-/** Hayden: seek still depends on a user console check — typed gap, do not call. */
-export const OFFICIAL_SEEK_PENDING = 'OFFICIAL_SEEK_PENDING';
-export const OFFICIAL_SEEK_NEXT_STEP =
-  '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 /v1/official-player/seek。';
-
 /** Hayden: catalog search still depends on a user console check — typed gap. */
 export const CATALOG_SEARCH_PENDING = 'CATALOG_SEARCH_PENDING';
 export const CATALOG_SEARCH_NEXT_STEP =
@@ -34,6 +29,16 @@ export const OFFICIAL_PLAYBACK_NOT_READY = 'PLAYBACK_HANDOFF_TARGET_NOT_READY';
 export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP =
   '干净壳还没准备好。到设置里完成官方登录后再试一次。';
 
+/** Session expired — exact product copy. The bar offers 「重新登录」, not a dialog. */
+export const LOGIN_EXPIRED_NOTICE = '登录已失效，重新登录后再用干净壳。';
+
+/**
+ * Quota copy already returned by aloud-core when official requests must stop.
+ * Do not paraphrase, and do not fall back to unofficial APIs.
+ */
+export const QUOTA_EXCEEDED_NOTICE =
+  'Official API quota exceeded. Try later, or listen to imported local files.';
+
 export const OFFICIAL_ORIGINAL_ID_NEXT_STEP =
   '这首还没有官方曲目编号，暂时不能在干净壳播放。';
 
@@ -45,7 +50,6 @@ const NOT_READY_CODES = new Set([
   'AUTH_NOT_LOGGED_IN',
   'AUTH_CREDENTIALS_MISSING',
   'AUTH_CREDENTIALS_INVALID',
-  'AUTH_SESSION_EXPIRED',
 ]);
 
 /** Map aloud-core error codes onto the HTTP status the API actually uses. */
@@ -65,6 +69,8 @@ export function statusForErrorCode(code: string | undefined): number | undefined
       return 404;
     case 'PLAYBACK_SEEK_UNSUPPORTED':
       return 501;
+    case 'QUOTA_EXCEEDED':
+      return 403;
     case 'AUTH_NOT_LOGGED_IN':
     case 'AUTH_CREDENTIALS_MISSING':
     case 'AUTH_CREDENTIALS_INVALID':
@@ -94,27 +100,61 @@ export function coreEnvelopeStatus(body: unknown, fallback = 200): number {
   return fallback;
 }
 
+export type OfficialShellFeedback = {
+  message: string;
+  /** Opens Settings official login. Not a dialog. */
+  action?: 'relogin';
+};
+
+function isQuotaFailure(code: string, message: string): boolean {
+  const blob = `${code}\n${message}`;
+  return (
+    code === 'QUOTA_EXCEEDED' ||
+    blob.includes('QUOTA_EXCEEDED') ||
+    blob.includes('请求总量超限') ||
+    message.includes(QUOTA_EXCEEDED_NOTICE)
+  );
+}
+
+function isLoginExpired(code: string, message: string): boolean {
+  return (
+    code === 'AUTH_SESSION_EXPIRED' ||
+    `${code}\n${message}`.includes('AUTH_SESSION_EXPIRED') ||
+    /session expired/i.test(message)
+  );
+}
+
 /**
- * One-line on-canvas copy for official shell failures.
+ * One-line player-bar copy for official shell failures.
  * Returns null when the error is not one of the official-playback cases.
  */
-export function officialShellNotice(error: unknown): string | null {
+export function officialShellFeedback(error: unknown): OfficialShellFeedback | null {
   if (!(error instanceof ApiRequestError)) return null;
   const blob = `${error.code}\n${error.message}`;
   if (error.code === LAYER_CONFLICT || blob.includes('LAYER_CONFLICT')) {
-    return LAYER_CONFLICT_NEXT_STEP;
+    return { message: LAYER_CONFLICT_NEXT_STEP };
+  }
+  if (isQuotaFailure(error.code, error.message)) {
+    return { message: QUOTA_EXCEEDED_NOTICE };
   }
   if (blob.includes('originalId is required')) {
-    return OFFICIAL_ORIGINAL_ID_NEXT_STEP;
+    return { message: OFFICIAL_ORIGINAL_ID_NEXT_STEP };
+  }
+  if (isLoginExpired(error.code, error.message)) {
+    return { message: LOGIN_EXPIRED_NOTICE, action: 'relogin' };
   }
   if (
     error.status === 503 ||
     NOT_READY_CODES.has(error.code) ||
     [...NOT_READY_CODES].some((code) => blob.includes(code))
   ) {
-    return OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP;
+    return { message: OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP };
   }
   return null;
+}
+
+export function officialShellNotice(error: unknown): string | null {
+  return officialShellFeedback(error)?.message ?? null;
 }
 
 /** Nolan play-taste: no track that can enter the official shell. */
