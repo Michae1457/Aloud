@@ -1,8 +1,7 @@
 'use client';
 
-import { useState } from 'react';
 import { clsx } from 'clsx';
-import { useAppStore, type View } from '@/store/app';
+import { useAppStore } from '@/store/app';
 import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
 

@@ -56,7 +56,7 @@ export function DeckWaveform({
     if (beatGrid && beatGrid.beats.length > 0) {
       ctx.strokeStyle = 'rgba(255,255,255,0.1)';
       ctx.lineWidth = 1;
-      beatGrid.beats.forEach((beat, i) => {
+      beatGrid.beats.forEach((beat) => {
         const x = (beat / duration) * width;
         ctx.beginPath();
         ctx.moveTo(x, 0);

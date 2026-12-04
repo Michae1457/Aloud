@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { clsx } from 'clsx';
 import { getApiClient } from '@/api';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
