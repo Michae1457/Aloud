@@ -1,0 +1,480 @@
+import type { AloudApiClient } from '@/api/client';
+import type {
+  PlaybackState,
+  QueueItem,
+  DeckState,
+  MixerState,
+  EngineState,
+  Track,
+} from '@/types';
+import {
+  MOCK_TRACKS,
+  MOCK_TRACK_VERSIONS,
+  MOCK_STRUCTURE,
+  MOCK_PARTNERS,
+  MOCK_WAVEFORMS,
+  MOCK_BEATGRIDS,
+  createMockPlaybackState,
+  createMockQueue,
+  createMockDayHistory,
+  createMockMonthHistory,
+  createMockDeckState,
+  createMockMixerState,
+  createMockEngineState,
+} from './data';
+
+type Callback<T> = (data: T) => void;
+
+class MockState {
+  playbackState: PlaybackState;
+  queue: QueueItem[];
+  deckA: DeckState;
+  deckB: DeckState;
+  mixer: MixerState;
+  engine: EngineState;
+  
+  private playbackListeners = new Set<Callback<PlaybackState>>();
+  private queueListeners = new Set<Callback<QueueItem[]>>();
+  private deckAListeners = new Set<Callback<DeckState>>();
+  private deckBListeners = new Set<Callback<DeckState>>();
+  private mixerListeners = new Set<Callback<MixerState>>();
+  private engineListeners = new Set<Callback<EngineState>>();
+  
+  private playbackInterval?: ReturnType<typeof setInterval>;
+  private deckAInterval?: ReturnType<typeof setInterval>;
+  private deckBInterval?: ReturnType<typeof setInterval>;
+
+  constructor() {
+    this.playbackState = createMockPlaybackState();
+    this.queue = createMockQueue();
+    this.deckA = createMockDeckState('A');
+    this.deckB = createMockDeckState('B');
+    this.mixer = createMockMixerState();
+    this.engine = createMockEngineState();
+    
+    this.startPlaybackSimulation();
+  }
+
+  private startPlaybackSimulation() {
+    this.playbackInterval = setInterval(() => {
+      if (this.playbackState.isPlaying && this.playbackState.currentTrack) {
+        this.playbackState = {
+          ...this.playbackState,
+          position: Math.min(
+            this.playbackState.position + 0.1,
+            this.playbackState.duration
+          ),
+        };
+        this.notifyPlayback();
+      }
+    }, 100);
+  }
+
+  startDeckSimulation(deck: 'A' | 'B') {
+    const intervalKey = deck === 'A' ? 'deckAInterval' : 'deckBInterval';
+    if (this[intervalKey]) return;
+    
+    this[intervalKey] = setInterval(() => {
+      const deckState = deck === 'A' ? this.deckA : this.deckB;
+      if (deckState.isPlaying && deckState.track) {
+        const newPosition = deckState.position + 0.1;
+        if (newPosition >= deckState.track.duration) {
+          if (deck === 'A') {
+            this.deckA = { ...this.deckA, position: 0, isPlaying: false };
+          } else {
+            this.deckB = { ...this.deckB, position: 0, isPlaying: false };
+          }
+        } else {
+          if (deck === 'A') {
+            this.deckA = { ...this.deckA, position: newPosition };
+          } else {
+            this.deckB = { ...this.deckB, position: newPosition };
+          }
+        }
+        this.notifyDeck(deck);
+      }
+    }, 100);
+  }
+
+  subscribePlayback(cb: Callback<PlaybackState>) {
+    this.playbackListeners.add(cb);
+    cb(this.playbackState);
+    return () => this.playbackListeners.delete(cb);
+  }
+
+  subscribeQueue(cb: Callback<QueueItem[]>) {
+    this.queueListeners.add(cb);
+    cb(this.queue);
+    return () => this.queueListeners.delete(cb);
+  }
+
+  subscribeDeck(deck: 'A' | 'B', cb: Callback<DeckState>) {
+    const listeners = deck === 'A' ? this.deckAListeners : this.deckBListeners;
+    listeners.add(cb);
+    cb(deck === 'A' ? this.deckA : this.deckB);
+    return () => listeners.delete(cb);
+  }
+
+  subscribeMixer(cb: Callback<MixerState>) {
+    this.mixerListeners.add(cb);
+    cb(this.mixer);
+    return () => this.mixerListeners.delete(cb);
+  }
+
+  subscribeEngine(cb: Callback<EngineState>) {
+    this.engineListeners.add(cb);
+    cb(this.engine);
+    return () => this.engineListeners.delete(cb);
+  }
+
+  private notifyPlayback() {
+    this.playbackListeners.forEach(cb => cb(this.playbackState));
+  }
+
+  private notifyQueue() {
+    this.queueListeners.forEach(cb => cb(this.queue));
+  }
+
+  private notifyDeck(deck: 'A' | 'B') {
+    const listeners = deck === 'A' ? this.deckAListeners : this.deckBListeners;
+    const state = deck === 'A' ? this.deckA : this.deckB;
+    listeners.forEach(cb => cb(state));
+  }
+
+  private notifyMixer() {
+    this.mixerListeners.forEach(cb => cb(this.mixer));
+  }
+
+  private notifyEngine() {
+    this.engineListeners.forEach(cb => cb(this.engine));
+  }
+
+  updatePlayback(updates: Partial<PlaybackState>) {
+    this.playbackState = { ...this.playbackState, ...updates };
+    this.notifyPlayback();
+  }
+
+  updateQueue(queue: QueueItem[]) {
+    this.queue = queue;
+    this.notifyQueue();
+  }
+
+  updateDeck(deck: 'A' | 'B', updates: Partial<DeckState>) {
+    if (deck === 'A') {
+      this.deckA = { ...this.deckA, ...updates };
+    } else {
+      this.deckB = { ...this.deckB, ...updates };
+    }
+    this.notifyDeck(deck);
+  }
+
+  updateMixer(updates: Partial<MixerState>) {
+    this.mixer = { ...this.mixer, ...updates };
+    this.notifyMixer();
+  }
+
+  updateEngine(updates: Partial<EngineState>) {
+    this.engine = { ...this.engine, ...updates };
+    this.notifyEngine();
+  }
+
+  loadTrackToDeck(deck: 'A' | 'B', track: Track) {
+    const waveformData = MOCK_WAVEFORMS[track.id];
+    const gridData = MOCK_BEATGRIDS[track.id];
+    this.updateDeck(deck, {
+      track,
+      position: 0,
+      isPlaying: false,
+      bpm: track.bpm || 0,
+      waveformData,
+      gridData,
+      cuePoints: [
+        { id: 1, position: 0, color: '#ef4444' },
+        { id: 2, position: 18, color: '#f97316' },
+        { id: 3, position: 52, color: '#eab308' },
+        { id: 4, position: 108, color: '#22c55e' },
+        { id: 5, position: 136, color: '#3b82f6' },
+        { id: 6, position: 180, color: '#8b5cf6' },
+      ],
+      activeCues: [1, 3, 5],
+    });
+    this.startDeckSimulation(deck);
+  }
+}
+
+const mockState = new MockState();
+
+function delay(ms: number = 50): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+export function createMockApiClient(): AloudApiClient {
+  return {
+    player: {
+      getState: async () => {
+        await delay();
+        return mockState.playbackState;
+      },
+      play: async () => {
+        await delay();
+        mockState.updatePlayback({ isPlaying: true });
+      },
+      pause: async () => {
+        await delay();
+        mockState.updatePlayback({ isPlaying: false });
+      },
+      stop: async () => {
+        await delay();
+        mockState.updatePlayback({ isPlaying: false, position: 0 });
+      },
+      seek: async (position) => {
+        await delay();
+        mockState.updatePlayback({ position });
+      },
+      setVolume: async (volume) => {
+        await delay();
+        mockState.updatePlayback({ volume });
+      },
+      playTrack: async (trackId) => {
+        await delay();
+        const track = MOCK_TRACKS.find(t => t.id === trackId);
+        if (track) {
+          mockState.updatePlayback({
+            currentTrack: track,
+            isPlaying: true,
+            position: 0,
+            duration: track.duration,
+          });
+        }
+      },
+      subscribeState: (callback) => mockState.subscribePlayback(callback),
+    },
+    queue: {
+      getQueue: async () => {
+        await delay();
+        return mockState.queue;
+      },
+      addToQueue: async (trackId) => {
+        await delay();
+        const track = MOCK_TRACKS.find(t => t.id === trackId);
+        if (track) {
+          const newItem: QueueItem = {
+            id: `queue-${Date.now()}`,
+            track,
+            addedAt: Date.now(),
+          };
+          mockState.updateQueue([...mockState.queue, newItem]);
+        }
+      },
+      removeFromQueue: async (queueItemId) => {
+        await delay();
+        mockState.updateQueue(mockState.queue.filter(q => q.id !== queueItemId));
+      },
+      clearQueue: async () => {
+        await delay();
+        mockState.updateQueue([]);
+      },
+      reorderQueue: async (itemIds) => {
+        await delay();
+        const reordered = itemIds
+          .map(id => mockState.queue.find(q => q.id === id))
+          .filter(Boolean) as QueueItem[];
+        mockState.updateQueue(reordered);
+      },
+      subscribeQueue: (callback) => mockState.subscribeQueue(callback),
+    },
+    search: {
+      search: async (query, limit = 20) => {
+        await delay(200);
+        const q = query.toLowerCase();
+        const filtered = MOCK_TRACKS.filter(
+          t => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+        );
+        return {
+          tracks: filtered.slice(0, limit),
+          hasMore: filtered.length > limit,
+          total: filtered.length,
+        };
+      },
+    },
+    timeMachine: {
+      getHistory: async (year, month) => {
+        await delay(100);
+        return createMockMonthHistory(year, month);
+      },
+      getDayDetail: async (date) => {
+        await delay();
+        return createMockDayHistory(date);
+      },
+      playTaste: async (date) => {
+        await delay(100);
+        const day = createMockDayHistory(date);
+        const officialTracks = day.records.filter(r => r.source === 'official');
+        if (officialTracks.length === 0) {
+          return {
+            queue: [],
+            canPlay: false,
+            reason: '这天没有官方播放记录，无法按口味播放。',
+          };
+        }
+        const queue: QueueItem[] = officialTracks.map((r, i) => ({
+          id: `taste-${i}`,
+          track: r.track,
+          addedAt: Date.now(),
+        }));
+        return { queue, canPlay: true };
+      },
+    },
+    parallelLives: {
+      getVersions: async (trackId) => {
+        await delay();
+        return MOCK_TRACK_VERSIONS.filter(v => v.trackId === trackId);
+      },
+      switchToVersion: async () => {
+        await delay(100);
+      },
+      previewVersion: async () => {
+        await delay(100);
+      },
+    },
+    fileEngine: {
+      getEngineState: async () => {
+        await delay();
+        return mockState.engine;
+      },
+      switchEngine: async (engine) => {
+        await delay(200);
+        mockState.updateEngine({ activeEngine: engine, switching: false });
+      },
+      getDeckState: async (deck) => {
+        await delay();
+        return deck === 'A' ? mockState.deckA : mockState.deckB;
+      },
+      getMixerState: async () => {
+        await delay();
+        return mockState.mixer;
+      },
+      loadToDeck: async (deck, filePath) => {
+        await delay(300);
+        const track = MOCK_TRACKS.find(t => t.filePath === filePath);
+        if (track) {
+          mockState.loadTrackToDeck(deck, track);
+        }
+      },
+      unloadDeck: async (deck) => {
+        await delay();
+        mockState.updateDeck(deck, {
+          track: null,
+          position: 0,
+          isPlaying: false,
+          waveformData: undefined,
+          gridData: undefined,
+          cuePoints: [],
+          activeCues: [],
+        });
+      },
+      playDeck: async (deck) => {
+        await delay();
+        mockState.updateDeck(deck, { isPlaying: true });
+      },
+      pauseDeck: async (deck) => {
+        await delay();
+        mockState.updateDeck(deck, { isPlaying: false });
+      },
+      seekDeck: async (deck, position) => {
+        await delay();
+        mockState.updateDeck(deck, { position });
+      },
+      setPitch: async (deck, pitch) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        const baseBpm = state.track?.bpm || 100;
+        const newBpm = baseBpm * (1 + pitch / 100);
+        mockState.updateDeck(deck, { pitch, bpm: newBpm });
+      },
+      setDeckVolume: async (deck, volume) => {
+        await delay();
+        mockState.updateDeck(deck, { volume });
+      },
+      setEq: async (deck, band, value) => {
+        await delay();
+        const key = `eq${band.charAt(0).toUpperCase() + band.slice(1)}` as 'eqHigh' | 'eqMid' | 'eqLow';
+        mockState.updateDeck(deck, { [key]: value });
+      },
+      setFilter: async (deck, value) => {
+        await delay();
+        mockState.updateDeck(deck, { filter: value });
+      },
+      setCue: async (deck, cueId, position) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        const cuePoints = state.cuePoints.map(c =>
+          c.id === cueId ? { ...c, position } : c
+        );
+        mockState.updateDeck(deck, { cuePoints });
+      },
+      triggerCue: async (deck, cueId) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        const cue = state.cuePoints.find(c => c.id === cueId);
+        if (cue) {
+          mockState.updateDeck(deck, { position: cue.position });
+        }
+      },
+      setCrossfader: async (value) => {
+        await delay();
+        mockState.updateMixer({ crossfader: value });
+      },
+      setMasterVolume: async (value) => {
+        await delay();
+        mockState.updateMixer({ masterVolume: value });
+      },
+      setCueVolume: async (value) => {
+        await delay();
+        mockState.updateMixer({ cueVolume: value });
+      },
+      setCueMix: async (value) => {
+        await delay();
+        mockState.updateMixer({ cueMix: value });
+      },
+      setSync: async () => {
+        await delay();
+      },
+      nudge: async (deck, direction) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        const delta = direction === 'forward' ? 0.05 : -0.05;
+        mockState.updateDeck(deck, {
+          position: Math.max(0, state.position + delta),
+        });
+      },
+      subscribeDeckState: (deck, callback) => mockState.subscribeDeck(deck, callback),
+      subscribeMixerState: (callback) => mockState.subscribeMixer(callback),
+      subscribeEngineState: (callback) => mockState.subscribeEngine(callback),
+    },
+    structure: {
+      getStructure: async (trackId) => {
+        await delay();
+        if (trackId === 'track-1') return MOCK_STRUCTURE;
+        return null;
+      },
+      getPartners: async () => {
+        await delay();
+        return MOCK_PARTNERS;
+      },
+      getWaveform: async (trackId) => {
+        await delay();
+        return MOCK_WAVEFORMS[trackId] || null;
+      },
+      getBeatGrid: async (trackId) => {
+        await delay();
+        return MOCK_BEATGRIDS[trackId] || null;
+      },
+      confirmFileMatch: async () => {
+        await delay();
+      },
+    },
+  };
+}
+
+export { mockState };

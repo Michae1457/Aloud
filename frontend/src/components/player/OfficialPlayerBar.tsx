@@ -1,0 +1,180 @@
+'use client';
+
+import { useEffect } from 'react';
+import { clsx } from 'clsx';
+import { usePlaybackStore } from '@/store/playback';
+import { useAppStore } from '@/store/app';
+import { getApiClient } from '@/api';
+import { Cover } from '@/components/ui/Cover';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import { Waveform } from './Waveform';
+
+function formatTime(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export function OfficialPlayerBar() {
+  const state = usePlaybackStore((s) => s.state);
+  const setState = usePlaybackStore((s) => s.setState);
+  const openParallelLives = useAppStore((s) => s.openParallelLives);
+  const openTeachStructure = useAppStore((s) => s.openTeachStructure);
+
+  useEffect(() => {
+    const api = getApiClient();
+    const unsubscribe = api.player.subscribeState(setState);
+    return unsubscribe;
+  }, [setState]);
+
+  const handlePlayPause = async () => {
+    const api = getApiClient();
+    if (state.isPlaying) {
+      await api.player.pause();
+    } else {
+      await api.player.play();
+    }
+  };
+
+  const handleSeek = async (position: number) => {
+    const api = getApiClient();
+    await api.player.seek(position);
+  };
+
+  const handlePrev = () => {
+    handleSeek(0);
+  };
+
+  const handleNext = async () => {
+    const api = getApiClient();
+    const queue = await api.queue.getQueue();
+    if (queue.length > 0) {
+      await api.player.playTrack(queue[0].track.id);
+    }
+  };
+
+  if (!state.currentTrack) {
+    return (
+      <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center justify-center">
+        <span className="text-text-muted text-sm">选择一首歌开始播放</span>
+      </div>
+    );
+  }
+
+  const { currentTrack, isPlaying, position, duration } = state;
+
+  return (
+    <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center px-4 gap-4">
+      <div className="flex items-center gap-3 w-64">
+        <Cover
+          src={currentTrack.coverUrl}
+          alt={currentTrack.title}
+          size="lg"
+          title={currentTrack.title}
+        />
+        <div className="min-w-0">
+          <div className="text-xs text-text-secondary mb-0.5">正在听</div>
+          <div className="font-medium text-text-primary truncate">
+            {currentTrack.title}
+          </div>
+          <div className="text-sm text-text-secondary truncate flex items-center gap-2">
+            <span>{currentTrack.artist}</span>
+            {currentTrack.fileConfirmed ? (
+              <Badge variant="file">文件</Badge>
+            ) : (
+              <Badge variant="stream">流媒体仅讲解</Badge>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          onClick={handlePrev}
+          className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+        >
+          <PrevIcon />
+        </button>
+        <button
+          onClick={handlePlayPause}
+          className="w-10 h-10 flex items-center justify-center rounded-full bg-text-primary text-bg-base hover:bg-text-secondary transition-colors"
+        >
+          {isPlaying ? <PauseIcon /> : <PlayIcon />}
+        </button>
+        <button
+          onClick={handleNext}
+          className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+        >
+          <NextIcon />
+        </button>
+      </div>
+
+      <div className="flex-1 flex items-center gap-3">
+        <span className="tabular-nums text-xs text-text-secondary w-10 text-right">
+          {formatTime(position)}
+        </span>
+        <div className="flex-1 relative">
+          <Waveform
+            position={position}
+            duration={duration}
+            height={32}
+            onClick={handleSeek}
+          />
+        </div>
+        <span className="tabular-nums text-xs text-text-secondary w-10">
+          {formatTime(duration)}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => openParallelLives(currentTrack.id)}
+        >
+          Parallel Lives
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => openTeachStructure(currentTrack)}
+        >
+          听结构
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M4 2.5v11l9-5.5-9-5.5z" />
+    </svg>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M4 2h3v12H4V2zm5 0h3v12H9V2z" />
+    </svg>
+  );
+}
+
+function PrevIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M3 2h2v12H3V2zm3 6l8-6v12l-8-6z" />
+    </svg>
+  );
+}
+
+function NextIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M11 2h2v12h-2V2zM2 2l8 6-8 6V2z" />
+    </svg>
+  );
+}

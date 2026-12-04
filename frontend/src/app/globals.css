@@ -1,0 +1,205 @@
+@import "tailwindcss";
+@import "@fontsource/instrument-sans/400.css";
+@import "@fontsource/instrument-sans/500.css";
+@import "@fontsource/instrument-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/noto-sans-sc/400.css";
+@import "@fontsource/noto-sans-sc/500.css";
+
+:root {
+  --bg-base: #0a0a0a;
+  --bg-elevated: #141414;
+  --bg-surface: #1a1a1a;
+  --bg-hover: #222222;
+  
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
+  --text-tertiary: #666666;
+  --text-muted: #404040;
+  
+  --border-subtle: #262626;
+  --border-default: #333333;
+  
+  --accent-primary: #d4c4a8;
+  --accent-hover: #e0d4be;
+  --accent-muted: rgba(212, 196, 168, 0.15);
+  
+  --deck-a: #3b82f6;
+  --deck-b: #f97316;
+  --file-badge: #22c55e;
+  --stream-badge: #a855f7;
+  --cue-red: #ef4444;
+  --cue-orange: #f97316;
+  --cue-yellow: #eab308;
+  --cue-green: #22c55e;
+  --cue-blue: #3b82f6;
+  --cue-purple: #8b5cf6;
+  
+  --sidebar-width: 184px;
+  --player-bar-height: 80px;
+  
+  --font-sans: 'Instrument Sans', 'Noto Sans SC', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+[data-theme="ivory"] {
+  --accent-primary: #d4c4a8;
+  --accent-hover: #e0d4be;
+  --accent-muted: rgba(212, 196, 168, 0.15);
+}
+
+[data-theme="clay"] {
+  --accent-primary: #c17d6a;
+  --accent-hover: #d08e7b;
+  --accent-muted: rgba(193, 125, 106, 0.15);
+}
+
+[data-theme="sage"] {
+  --accent-primary: #7a9b7a;
+  --accent-hover: #8bac8b;
+  --accent-muted: rgba(122, 155, 122, 0.15);
+}
+
+@theme inline {
+  --color-bg-base: var(--bg-base);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-hover: var(--bg-hover);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-text-muted: var(--text-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-muted: var(--accent-muted);
+  --color-deck-a: var(--deck-a);
+  --color-deck-b: var(--deck-b);
+  --color-file: var(--file-badge);
+  --color-stream: var(--stream-badge);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+input, button, select, textarea {
+  font-family: inherit;
+}
+
+input:focus, button:focus, select:focus, textarea:focus {
+  outline: none;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.waveform-container {
+  image-rendering: pixelated;
+}
+
+.jog-wheel {
+  touch-action: none;
+}
+
+.fader-track {
+  touch-action: none;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-pulse {
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+.transition-colors {
+  transition: color 150ms, background-color 150ms, border-color 150ms;
+}
+
+.transition-opacity {
+  transition: opacity 150ms;
+}
+
+.transition-transform {
+  transition: transform 150ms;
+}
+
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
