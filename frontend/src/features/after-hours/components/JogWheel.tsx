@@ -19,21 +19,35 @@ export function JogWheel({
   duration,
   isPlaying,
   onScratch,
-  onNudge,
   className,
 }: JogWheelProps) {
   const wheelRef = useRef<HTMLDivElement>(null);
+  const platterRef = useRef<HTMLDivElement>(null);
+  const needleRef = useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const lastAngleRef = useRef<number | null>(null);
   const rotationRef = useRef(0);
 
+  const applyRotation = useCallback((degrees: number) => {
+    rotationRef.current = degrees;
+    const platter = platterRef.current;
+    const needle = needleRef.current;
+    const deckColor = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
+    if (platter) {
+      platter.style.background = `conic-gradient(from ${degrees}deg, ${deckColor}20 0deg, transparent 90deg, ${deckColor}20 180deg, transparent 270deg)`;
+      platter.style.transform = `rotate(${degrees}deg)`;
+    }
+    if (needle) {
+      needle.style.transform = `translate(-50%, -100%) rotate(${degrees}deg)`;
+    }
+  }, [deck]);
+
   useEffect(() => {
     if (!isDragging && isPlaying && duration > 0) {
       const rpm = 33.33;
-      const degreesPerSecond = (rpm / 60) * 360;
-      rotationRef.current = (position / duration) * 360 * (duration / (60 / rpm));
+      applyRotation((position / duration) * 360 * (duration / (60 / rpm)));
     }
-  }, [position, duration, isPlaying, isDragging]);
+  }, [position, duration, isPlaying, isDragging, applyRotation]);
 
   const getAngle = useCallback((clientX: number, clientY: number) => {
     const wheel = wheelRef.current;
@@ -59,10 +73,10 @@ export function JogWheel({
     if (delta > 180) delta -= 360;
     if (delta < -180) delta += 360;
 
-    rotationRef.current += delta;
+    applyRotation(rotationRef.current + delta);
     onScratch(delta / 360);
     lastAngleRef.current = currentAngle;
-  }, [isDragging, getAngle, onScratch]);
+  }, [isDragging, getAngle, onScratch, applyRotation]);
 
   const handleEnd = useCallback(() => {
     setIsDragging(false);
@@ -121,10 +135,9 @@ export function JogWheel({
       }}
     >
       <div
+        ref={platterRef}
         className="absolute inset-4 rounded-full"
         style={{
-          background: `conic-gradient(from ${rotationRef.current}deg, ${deckColor}20 0deg, transparent 90deg, ${deckColor}20 180deg, transparent 270deg)`,
-          transform: `rotate(${rotationRef.current}deg)`,
           transition: isDragging ? 'none' : 'transform 0.1s linear',
         }}
       />
@@ -140,10 +153,10 @@ export function JogWheel({
       </div>
 
       <div
+        ref={needleRef}
         className="absolute top-1/2 left-1/2 w-px h-1/3 origin-bottom"
         style={{
           backgroundColor: deckColor,
-          transform: `translate(-50%, -100%) rotate(${rotationRef.current}deg)`,
           transition: isDragging ? 'none' : 'transform 0.1s linear',
         }}
       />

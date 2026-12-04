@@ -102,7 +102,7 @@ export const useDecksStore = create<DecksStore>((set) => ({
     },
   })),
   
-  unloadTrack: (deck) => set((s) => ({
+  unloadTrack: (deck) => set(() => ({
     [deck === 'A' ? 'deckA' : 'deckB']: initialDeckState(deck),
   })),
   

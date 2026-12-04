@@ -49,12 +49,12 @@ export function TrackItem({
         {isPlaying && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40 rounded">
             <div className="flex gap-0.5">
-              {[...Array(3)].map((_, i) => (
+              {[12, 16, 10].map((height, i) => (
                 <div
                   key={i}
                   className="w-0.5 bg-accent animate-pulse"
                   style={{
-                    height: `${8 + Math.random() * 8}px`,
+                    height: `${height}px`,
                     animationDelay: `${i * 100}ms`,
                   }}
                 />

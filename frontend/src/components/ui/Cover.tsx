@@ -32,6 +32,8 @@ export function Cover({ src, alt, size = 'md', className, showTitle, title }: Co
       )}
     >
       {src && !error ? (
+        // Local/blob covers in the desktop shell; next/image is a poor fit here.
+        // eslint-disable-next-line @next/next/no-img-element
         <img
           src={src}
           alt={alt}

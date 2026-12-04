@@ -7,7 +7,6 @@ import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
 import type { TrackVersion } from '@/types';
 import { Cover } from '@/components/ui/Cover';
-import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 export function ParallelLivesPanel() {
@@ -79,7 +78,7 @@ export function ParallelLivesPanel() {
     setConfirmingPreview(null);
   };
 
-  const handleLoadToDeck = async (deck: 'A' | 'B') => {
+  const handleLoadToDeck = async () => {
     if (!loadToDeckVersion) return;
 
     setActiveEngine('file');
@@ -161,8 +160,8 @@ export function ParallelLivesPanel() {
       {loadToDeckVersion && (
         <LoadToDeckModal
           version={loadToDeckVersion}
-          onLoadA={() => handleLoadToDeck('A')}
-          onLoadB={() => handleLoadToDeck('B')}
+          onLoadA={() => handleLoadToDeck()}
+          onLoadB={() => handleLoadToDeck()}
           onCancel={() => setLoadToDeckVersion(null)}
         />
       )}
@@ -235,7 +234,6 @@ function VersionCard({
 }
 
 function PreviewConfirmModal({
-  version,
   onConfirm,
   onCancel,
 }: {
@@ -263,7 +261,6 @@ function PreviewConfirmModal({
 }
 
 function LoadToDeckModal({
-  version,
   onLoadA,
   onLoadB,
   onCancel,
