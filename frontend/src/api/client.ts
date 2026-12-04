@@ -17,6 +17,10 @@ import type { ApiBases } from './config';
 import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
 import {
   ApiRequestError,
+  CATALOG_SEARCH_NEXT_STEP,
+  CATALOG_SEARCH_PENDING,
+  OFFICIAL_SEEK_NEXT_STEP,
+  OFFICIAL_SEEK_PENDING,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
   coreGet,
@@ -24,14 +28,22 @@ import {
   moduleGet,
   modulePost,
   requestJson,
+  unwrapCore,
   unwrapOk,
 } from './http';
+import {
+  invokeHandoffToFile,
+  invokeHandoffToOfficial,
+  invokeOfficialPlayer,
+  invokePlaybackLayer,
+  invokePickFiles,
+  isTauriShell,
+} from './tauri';
 import {
   assetToTrack,
   emptyDeck,
   emptyMixer,
   emptyPlaybackState,
-  mapCatalogSearch,
   mapDayDetail,
   mapFileDeck,
   mapFileEngineState,
@@ -47,7 +59,6 @@ import {
 import type {
   AssetListDto,
   AuthStatusDto,
-  CatalogSearchResponseDto,
   FileEngineStateDto,
   FilePartnerDto,
   ListenDayDetailDto,
@@ -324,6 +335,48 @@ export async function createApiClient(
     }
   }
 
+  /**
+   * Official-player transport via Hayden IPC when in Tauri, else HTTP `/v1`.
+   * Confirmed: play / pause / resume / stop / volume / state / queue.
+   */
+  async function officialPlayerGet<T>(action: 'state' | 'queue'): Promise<T> {
+    if (isTauriShell()) {
+      try {
+        const raw = await invokeOfficialPlayer(action);
+        return unwrapCore<T>(raw, 200);
+      } catch {
+        // fall through to HTTP
+      }
+    }
+    return coreGet<T>(
+      core,
+      action === 'state'
+        ? '/v1/official-player/state'
+        : '/v1/official-player/queue'
+    );
+  }
+
+  async function officialPlayerPost(
+    action: 'play' | 'pause' | 'resume' | 'stop' | 'volume' | 'queue_add' | 'queue_clear',
+    body?: Record<string, unknown>
+  ): Promise<void> {
+    if (isTauriShell()) {
+      try {
+        await invokeOfficialPlayer(action, body);
+        return;
+      } catch {
+        // fall through to HTTP
+      }
+    }
+    const path =
+      action === 'queue_add'
+        ? '/v1/official-player/queue/add'
+        : action === 'queue_clear'
+          ? '/v1/official-player/queue/clear'
+          : `/v1/official-player/${action}`;
+    await corePost(core, path, body ?? {});
+  }
+
   async function resolvePracticeSessionId(): Promise<string | null> {
     if (lastSessionId) return lastSessionId;
     try {
@@ -346,10 +399,7 @@ export async function createApiClient(
   const player: PlayerApi = {
     async getState() {
       try {
-        const state = await coreGet<OfficialPlayerStateDto>(
-          core,
-          '/v1/official-player/state'
-        );
+        const state = await officialPlayerGet<OfficialPlayerStateDto>('state');
         lastPlayerState = state;
         return mapOfficialPlayerState(state);
       } catch {
@@ -358,32 +408,37 @@ export async function createApiClient(
     },
     async play() {
       if (lastPlayerState?.state === 'paused') {
-        await corePost(core, '/v1/official-player/resume');
+        await officialPlayerPost('resume');
         return;
       }
       const trackId = lastPlayerState?.currentTrack?.id.encryptedId;
       if (trackId) {
-        await corePost(core, '/v1/official-player/play', { trackId });
+        await officialPlayerPost('play', { trackId });
       }
     },
     async pause() {
-      await corePost(core, '/v1/official-player/pause');
+      await officialPlayerPost('pause');
     },
     async stop() {
-      await corePost(core, '/v1/official-player/stop');
+      await officialPlayerPost('stop');
     },
-    async seek(position) {
-      await corePost(core, '/v1/official-player/seek', {
-        positionMs: secondsToMs(position),
+    async seek(_position) {
+      // Hayden: do not hard-wire /v1/official-player/seek (console check pending).
+      void _position;
+      throw new ApiRequestError(501, {
+        code: OFFICIAL_SEEK_PENDING,
+        message: OFFICIAL_SEEK_NEXT_STEP,
+        recoveryAction: 'wait-console-seek',
       });
     },
     async setVolume(volume) {
-      await corePost(core, '/v1/official-player/volume', { volume });
+      await officialPlayerPost('volume', { volume });
     },
     async playTrack(trackId) {
-      await corePost(core, '/v1/official-player/play', { trackId });
+      await officialPlayerPost('play', { trackId });
     },
     subscribeState(callback) {
+      // Official-shell events: root WS /ws on aloud-core (not file-engine /v1/ws).
       let active = true;
       void player.getState().then((state) => {
         if (active) callback(state);
@@ -402,10 +457,7 @@ export async function createApiClient(
   const queue: QueueApi = {
     async getQueue() {
       try {
-        const state = await coreGet<QueueStateDto>(
-          core,
-          '/v1/official-player/queue'
-        );
+        const state = await officialPlayerGet<QueueStateDto>('queue');
         return mapQueueState(state);
       } catch {
         return [];
@@ -423,14 +475,14 @@ export async function createApiClient(
         });
       }
       trackCache.set(trackId, track);
-      await corePost(core, '/v1/official-player/queue/add', track);
+      await officialPlayerPost('queue_add', track as unknown as Record<string, unknown>);
     },
     async removeFromQueue() {
       // Core surface has clear + add only; refresh by clearing is not item-scoped.
       // Keep typed no-op with explicit limitation until core exposes item delete.
     },
     async clearQueue() {
-      await corePost(core, '/v1/official-player/queue/clear');
+      await officialPlayerPost('queue_clear');
     },
     async reorderQueue() {
       // Not on the current /v1 official-player surface.
@@ -457,27 +509,15 @@ export async function createApiClient(
   };
 
   const search: SearchApi = {
-    async search(query, limit = 20) {
-      try {
-        const dto = await coreGet<CatalogSearchResponseDto>(
-          core,
-          `/v1/catalog/search?query=${encodeURIComponent(query)}&limit=${limit}&offset=0`
-        );
-        dto.tracks.forEach((t) => trackCache.set(t.id.encryptedId, t));
-        return mapCatalogSearch(dto);
-      } catch (error) {
-        if (error instanceof ApiRequestError) {
-          if (
-            error.code.includes('CREDENTIAL') ||
-            error.code.includes('AUTH') ||
-            error.code.includes('CATALOG') ||
-            error.code === 'UNREACHABLE'
-          ) {
-            return { tracks: [], hasMore: false, total: 0 };
-          }
-        }
-        throw error;
-      }
+    async search(_query, _limit = 20) {
+      // Hayden: do not hard-wire /v1/catalog/search (console check pending).
+      void _query;
+      void _limit;
+      throw new ApiRequestError(501, {
+        code: CATALOG_SEARCH_PENDING,
+        message: CATALOG_SEARCH_NEXT_STEP,
+        recoveryAction: 'wait-console-catalog',
+      });
     },
   };
 
@@ -511,7 +551,9 @@ export async function createApiClient(
       await corePost(core, '/v1/library/matches/resolve', { matchId, confirm });
     },
     async pickAndImportFiles() {
-      const tokens = await invokeTauri<string[]>('pick_files');
+      const tokens = isTauriShell()
+        ? await invokePickFiles()
+        : (await invokeTauri<string[]>('pick_files')) || [];
       if (!tokens || tokens.length === 0) return [];
       await library.importFiles(tokens);
       return tokens;
@@ -531,6 +573,14 @@ export async function createApiClient(
   const playback: PlaybackLayerApi = {
     async getLayer() {
       try {
+        if (isTauriShell()) {
+          try {
+            const raw = await invokePlaybackLayer();
+            return unwrapCore<PlaybackLayerStateDto>(raw, 200);
+          } catch {
+            // fall through to HTTP
+          }
+        }
         return await coreGet<PlaybackLayerStateDto>(core, '/v1/playback/layer');
       } catch {
         return {
@@ -543,11 +593,22 @@ export async function createApiClient(
     },
     async handoffToFile(assetId, resumePositionMs = 0) {
       assertOwnedFileId(assetId);
-      // Exact confirmed paths: stop official (core) then file-engine hand-off.
-      await corePost(core, '/v1/playback/hand-off/to-file', {
-        assetId,
-        resumePositionMs,
-      });
+      // Hayden core hand-off (IPC when Tauri), then Wesley file-engine hand-off.
+      if (isTauriShell()) {
+        try {
+          await invokeHandoffToFile({ assetId, resumePositionMs });
+        } catch {
+          await corePost(core, '/v1/playback/hand-off/to-file', {
+            assetId,
+            resumePositionMs,
+          });
+        }
+      } else {
+        await corePost(core, '/v1/playback/hand-off/to-file', {
+          assetId,
+          resumePositionMs,
+        });
+      }
       await modulePost(engine, '/v1/playback/hand-off/to-file', 'file-engine', {
         fileId: assetId,
         assetId,
@@ -556,7 +617,7 @@ export async function createApiClient(
     },
     async handoffToOfficial(trackId, resumePositionMs = 0) {
       const sessionId = await resolvePracticeSessionId();
-      // Exact confirmed path on file-engine, then core official layer.
+      // Wesley file-engine hand-off, then Hayden core official layer (IPC when Tauri).
       await modulePost(
         engine,
         '/v1/playback/hand-off/to-official',
@@ -567,12 +628,21 @@ export async function createApiClient(
           preview: true,
         }
       );
+      if (isTauriShell()) {
+        try {
+          await invokeHandoffToOfficial({ trackId, resumePositionMs });
+          return;
+        } catch {
+          // fall through
+        }
+      }
       await corePost(core, '/v1/playback/hand-off/to-official', {
         trackId,
         resumePositionMs,
       });
     },
     subscribeLayer(callback) {
+      // Layer events arrive on aloud-core root WS /ws.
       void playback.getLayer().then(callback);
       return coreWs.on('playback.layer', (payload) => {
         callback(payload as PlaybackLayerStateDto);

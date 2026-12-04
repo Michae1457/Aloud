@@ -44,13 +44,22 @@ export function OfficialPlayerBar() {
     }
   };
 
-  const handleSeek = async (position: number) => {
-    const api = getApiClient();
-    await api.player.seek(position);
+  const handleSeek = async (_position: number) => {
+    // Hayden: do not call /v1/official-player/seek (console check pending).
+    void _position;
+    const { setEngineSwitching } = useAppStore.getState();
+    setEngineSwitching(
+      false,
+      '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 seek。'
+    );
+    setTimeout(() => setEngineSwitching(false, null), 2400);
   };
 
-  const handlePrev = () => {
-    handleSeek(0);
+  const handlePrev = async () => {
+    // Restart current track via play (confirmed), not seek.
+    if (!state.currentTrack) return;
+    const api = getApiClient();
+    await api.player.playTrack(state.currentTrack.id);
   };
 
   const handleNext = async () => {

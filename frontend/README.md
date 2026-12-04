@@ -35,15 +35,16 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Full dual-deck only via `/v1/engine/decks/:deck/load` with `fileId` (user-owned local / mounted-cloud assets).
 - `PlaybackRouter` mounts either `OfficialPlayerBar` or `FileEngineBar`, never both.
 - Commands are request-response; progress/state is subscribed (core `/ws`, file-engine `/v1/ws`).
-- Catalog search that needs real NetEase credentials stays typed; when auth/credentials are missing the UI shows on-canvas empty/next-step copy — no fake-precise catalog data.
+- Official seek + catalog search stay typed gaps until Hayden’s console check lands — on-canvas next-step only; no hard-wired `/v1/official-player/seek` or `/v1/catalog/search`.
 
 ## Key `/v1` surfaces used
 
-### Hayden (`aloud-core`)
-- Auth, catalog search/track, official-player play/pause/resume/stop/seek/volume/state/queue
-- Library import/assets/resolve/matches
-- Playback layer + hand-off
-- WebSocket: `official-player.state`, `playback.layer`, `playback.engineSwitching`, …
+### Hayden (`aloud-core`) — clean shell
+- Official player (confirmed): `play` / `pause` / `resume` / `stop` / `volume` + `state` / `queue`
+- **Not hard-wired** (console check pending): `/v1/official-player/seek`, `/v1/catalog/search` — typed gaps + on-canvas next-step
+- Library import/assets/resolve/matches; playback layer + hand-off
+- Official-shell events: **root** `WS /ws` (separate from Wesley’s `/v1/ws`)
+- Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`
 
 ### Nolan (`aloud-listen`) — `/v1/listen` only
 - `/v1/listen/time-machine/*`, `play-taste`, relationship

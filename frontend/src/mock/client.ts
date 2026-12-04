@@ -286,6 +286,7 @@ export function createMockApiClient(): AloudApiClient {
         mockState.updatePlayback({ isPlaying: false, position: 0 });
       },
       seek: async (position) => {
+        // Live path leaves seek as a typed gap; mock keeps local scrub for UI polish only.
         await delay();
         mockState.updatePlayback({ position });
       },

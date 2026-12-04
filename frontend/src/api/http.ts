@@ -6,6 +6,16 @@ export const STREAM_NOT_ALLOWED_IN_FILE_ENGINE = 'STREAM_NOT_ALLOWED_IN_FILE_ENG
 export const STREAM_REJECTED_NEXT_STEP =
   '文件引擎只接受你自己的本地或已挂载文件，不接收流媒体。请添加用户拥有的文件后再上盘。';
 
+/** Hayden: seek still depends on a user console check — typed gap, do not call. */
+export const OFFICIAL_SEEK_PENDING = 'OFFICIAL_SEEK_PENDING';
+export const OFFICIAL_SEEK_NEXT_STEP =
+  '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 /v1/official-player/seek。';
+
+/** Hayden: catalog search still depends on a user console check — typed gap. */
+export const CATALOG_SEARCH_PENDING = 'CATALOG_SEARCH_PENDING';
+export const CATALOG_SEARCH_NEXT_STEP =
+  '官方曲库搜索仍待控制台核对，前端不硬接 /v1/catalog/search。本地文件库仍可从 After Hours 添加。';
+
 export class ApiRequestError extends Error {
   code: string;
   status: number;

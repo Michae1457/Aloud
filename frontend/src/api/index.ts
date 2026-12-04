@@ -4,6 +4,7 @@ import {
 } from './client';
 import { createMockApiClient } from '@/mock/client';
 import { resolveApiBases, type ApiBases } from './config';
+import { isTauriShell, resolveCoreUrl } from './tauri';
 
 /**
  * Live modules are the default. Mock is opt-in for isolated UI work only:
@@ -25,8 +26,23 @@ export async function initApiClient(bases?: ApiBases): Promise<AloudApiClient> {
       return apiClient;
     }
     const resolved = bases ?? (await resolveApiBases());
+    // Prefer Hayden Tauri get_core_url when the desktop shell is present (PR #7).
+    if (isTauriShell()) {
+      const core = await resolveCoreUrl();
+      if (core) {
+        resolved.core = core.replace(/\/$/, '');
+        try {
+          const url = new URL(resolved.core);
+          url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+          url.pathname = '/ws';
+          resolved.coreWs = url.toString();
+        } catch {
+          // keep existing coreWs
+        }
+      }
+    }
     console.log(
-      `[Aloud] Live API — core=${resolved.core} listen=${resolved.listen} fileEngine=${resolved.fileEngine}`
+      `[Aloud] Live API — core=${resolved.core} listen=${resolved.listen} fileEngine=${resolved.fileEngine} coreWs=${resolved.coreWs} engineWs=${resolved.fileEngineWs}`
     );
     apiClient = await createApiClient(resolved);
     return apiClient;
@@ -60,6 +76,18 @@ export { createApiClient, createMockApiClient };
 export type { ApiBases } from './config';
 export {
   ApiRequestError,
+  CATALOG_SEARCH_NEXT_STEP,
+  CATALOG_SEARCH_PENDING,
+  OFFICIAL_SEEK_NEXT_STEP,
+  OFFICIAL_SEEK_PENDING,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
 } from './http';
+export {
+  isTauriShell,
+  resolveCoreUrl,
+  invokePlaybackLayer,
+  invokeHandoffToFile,
+  invokeHandoffToOfficial,
+  invokeOfficialPlayer,
+} from './tauri';

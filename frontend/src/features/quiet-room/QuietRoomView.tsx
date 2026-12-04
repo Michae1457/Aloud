@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   getApiClient,
   ApiRequestError,
+  CATALOG_SEARCH_NEXT_STEP,
+  CATALOG_SEARCH_PENDING,
   STREAM_REJECTED_NEXT_STEP,
 } from '@/api';
 import { usePlaybackStore } from '@/store/playback';
@@ -47,24 +49,22 @@ export function QuietRoomView() {
     setIsSearching(true);
     try {
       const api = getApiClient();
+      // Typed gap: do not call /v1/catalog/search until Hayden console check lands.
       const results = await api.search.search(query);
       setSearchResults(results);
       if (results.tracks.length === 0) {
-        const auth = await api.auth.getStatus();
-        const coreOk = await api.readiness.coreReachable();
-        if (!coreOk) {
-          setSearchHint('aloud-core 暂不可达。启动本机核心服务后再搜。');
-        } else if (!auth || !(auth.loggedIn || auth.authenticated)) {
-          setSearchHint(
-            '官方曲库搜索需要网易云开放平台授权。在设置里完成登录后再搜；本地文件库仍可从 After Hours 添加。'
-          );
-        } else {
-          setSearchHint('没有找到。换个关键词再搜一次。');
-        }
+        setSearchHint(CATALOG_SEARCH_NEXT_STEP);
       }
-    } catch {
+    } catch (error) {
       setSearchResults({ tracks: [], hasMore: false, total: 0 });
-      setSearchHint('搜索失败。确认 aloud-core 已启动，且未走非官方接口。');
+      if (
+        error instanceof ApiRequestError &&
+        error.code === CATALOG_SEARCH_PENDING
+      ) {
+        setSearchHint(error.message || CATALOG_SEARCH_NEXT_STEP);
+      } else {
+        setSearchHint(CATALOG_SEARCH_NEXT_STEP);
+      }
     } finally {
       setIsSearching(false);
     }
