@@ -17,15 +17,15 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. The UI uses the **live** typed client by default and proxies:
+Open http://localhost:3000. The UI uses the **live** typed client by default and talks to the module hosts directly (Hayden PR #7 uses Next `output: "export"` for Tauri `frontendDist`, so there is no `/api/*` rewrite proxy):
 
-| Proxy | Default backend |
+| Module | Default |
 | --- | --- |
-| `/api/core/*` | `http://127.0.0.1:19876` (`aloud-core`) |
-| `/api/listen/*` | `http://127.0.0.1:8787` (`aloud-listen`) |
-| `/api/engine/*` | `http://127.0.0.1:8742` (`aloud-file-engine`) |
+| `aloud-core` | `http://127.0.0.1:19876` |
+| `aloud-listen` | `http://127.0.0.1:8787` |
+| `aloud-file-engine` | `http://127.0.0.1:8742` |
 
-Override with `NEXT_PUBLIC_CORE_URL`, `NEXT_PUBLIC_LISTEN_URL`, `NEXT_PUBLIC_FILE_ENGINE_URL`, or the matching `ALOUD_*_PROXY` rewrite targets. In Tauri, `get_core_url` is preferred for core.
+Override with `NEXT_PUBLIC_CORE_URL`, `NEXT_PUBLIC_LISTEN_URL`, `NEXT_PUBLIC_FILE_ENGINE_URL`. In the Tauri shell, Hayden’s `get_core_url` IPC is preferred for core.
 
 Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live path.
 

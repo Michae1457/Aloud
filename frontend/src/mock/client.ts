@@ -574,21 +574,6 @@ export function createMockApiClient(): AloudApiClient {
       subscribeMixerState: (callback) => mockState.subscribeMixer(callback),
       subscribeEngineState: (callback) => mockState.subscribeEngine(callback),
     },
-    playback: {
-      getLayer: async () => {
-        await delay();
-        return mockState.engine;
-      },
-      handoffToFile: async () => {
-        await delay(200);
-        mockState.updateEngine({ activeEngine: 'file', switching: false });
-      },
-      handoffToOfficial: async () => {
-        await delay(200);
-        mockState.updateEngine({ activeEngine: 'official', switching: false });
-      },
-      subscribeLayer: (callback) => mockState.subscribeEngine(callback),
-    },
     structure: {
       getStructure: async (trackId) => {
         await delay();

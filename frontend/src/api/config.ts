@@ -4,8 +4,9 @@
  * - aloud-listen:      127.0.0.1:8787
  * - aloud-file-engine: 127.0.0.1:8742
  *
- * In the browser, Next rewrites `/api/{core,listen,engine}` proxy those hosts
- * (CORS-safe). Env overrides and Tauri `get_core_url` win when set.
+ * Hayden PR #7 ships Next as a static export for Tauri (`output: "export"`),
+ * so there is no `/api/*` rewrite proxy. Talk to the module hosts directly
+ * (or via NEXT_PUBLIC_*). In the Tauri shell, `get_core_url` wins for core.
  */
 
 export type ApiBases = {
@@ -38,21 +39,19 @@ function isBrowser(): boolean {
 }
 
 function hasTauri(): boolean {
-  return isBrowser() && '__TAURI_INTERNALS__' in window;
+  return isBrowser() && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 }
 
 async function invokeGetCoreUrl(): Promise<string | null> {
   if (!hasTauri()) return null;
-  const internals = (
-    window as unknown as {
-      __TAURI_INTERNALS__?: {
-        invoke?: (cmd: string) => Promise<unknown>;
-      };
-    }
-  ).__TAURI_INTERNALS__;
-  if (!internals?.invoke) return null;
+  const w = window as unknown as {
+    __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<unknown> } };
+    __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+  };
+  const invoke = w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return null;
   try {
-    const url = await internals.invoke('get_core_url');
+    const url = await invoke('get_core_url');
     return typeof url === 'string' ? url.replace(/\/$/, '') : null;
   } catch {
     return null;
@@ -65,19 +64,16 @@ async function resolveCoreHttp(): Promise<string> {
   }
   const tauriUrl = await invokeGetCoreUrl();
   if (tauriUrl) return tauriUrl;
-  if (isBrowser()) return '/api/core';
   return DEFAULT_CORE;
 }
 
 export async function resolveApiBases(): Promise<ApiBases> {
   const core = await resolveCoreHttp();
   const listen = (
-    process.env.NEXT_PUBLIC_LISTEN_URL ||
-    (isBrowser() ? '/api/listen' : DEFAULT_LISTEN)
+    process.env.NEXT_PUBLIC_LISTEN_URL || DEFAULT_LISTEN
   ).replace(/\/$/, '');
   const fileEngine = (
-    process.env.NEXT_PUBLIC_FILE_ENGINE_URL ||
-    (isBrowser() ? '/api/engine' : DEFAULT_FILE_ENGINE)
+    process.env.NEXT_PUBLIC_FILE_ENGINE_URL || DEFAULT_FILE_ENGINE
   ).replace(/\/$/, '');
 
   const coreHttpForWs =

@@ -51,7 +51,17 @@ export async function initApiClient(bases?: ApiBases): Promise<AloudApiClient> {
   return initPromise;
 }
 
-/** Returns the live client. Call initApiClient() once at app start. */
+/**
+ * Hayden PR #7 name: warm the client (resolves Tauri `get_core_url`) before
+ * first Quiet Room control. Alias of initApiClient.
+ */
+export async function ensureApiClient(
+  bases?: ApiBases
+): Promise<AloudApiClient> {
+  return initApiClient(bases);
+}
+
+/** Returns the live client. Call initApiClient() / ensureApiClient() once at app start. */
 export function getApiClient(): AloudApiClient {
   if (!apiClient) {
     if (USE_MOCK) {
@@ -94,4 +104,5 @@ export {
   invokeHandoffToFile,
   invokeHandoffToOfficial,
   invokeOfficialPlayer,
+  invokePickFiles,
 } from './tauri';
