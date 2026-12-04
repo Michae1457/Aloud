@@ -1,0 +1,21 @@
+<svg viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg">
+  <defs><clipPath id="sq-ivory"><rect width="220" height="220" rx="48"/></clipPath></defs>
+  <g clip-path="url(#sq-ivory)">
+    <rect width="220" height="220" fill="#0B0B0C"/>
+    <circle cx="110" cy="110" r="94" fill="#E6D9C4"/>
+    <g opacity="0.42"><circle cx="110" cy="110" r="92.00" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="88.40" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="84.80" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="81.20" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="77.60" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="74.00" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="70.40" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="66.80" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="63.20" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="59.60" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="56.00" fill="none" stroke="#C4B194" stroke-width="0.6"/>
+<circle cx="110" cy="110" r="52.40" fill="none" stroke="#C4B194" stroke-width="0.6"/></g>
+    <circle cx="110" cy="110" r="48" fill="#EFE6D6"/>
+    <g transform="translate(63.135,156.080) scale(0.12800,-0.12800)"><path d="M29.60009765625 0 296.93359375 720H400.93310546875L148.066162109375 0ZM578.1337890625 0 325.8001708984375 720H435.3330078125L702.66650390625 0ZM166.533447265625 284.60009765625H557.466552734375V187.00048828125H166.533447265625Z" fill="#161412"/></g>
+  </g>
+</svg>
