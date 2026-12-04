@@ -519,7 +519,9 @@ function ListeningStage({
       onLoadToDeckA={onLoadToDeckA}
     >
       {lyricsOpen && track ? <LyricsPane key={track.id} trackId={track.id} /> : null}
-      <Queue items={queue} currentTrackId={track?.id} onPlay={onPlay} />
+      <div className={lyricsOpen && track ? 'mt-8' : undefined}>
+        <Queue items={queue} currentTrackId={track?.id} onPlay={onPlay} />
+      </div>
     </NowPlaying>
   );
 }
