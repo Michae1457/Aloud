@@ -1,12 +1,11 @@
 //! Official service - unified access to NetEase features via ncm-cli.
 //!
 //! Catalog search / seek / official-import stay unconnected in this PR.
-//! Login is wired through ncm-cli; official play stays unwired until PM
-//! confirms headless mpv (no window / no Dock icon).
+//! Login and official play controls are wired through ncm-cli + mpv.
 
 use crate::auth::AuthService;
 use crate::credentials::{CredentialStore, KeychainProbeResult};
-use crate::mpv::MpvManager;
+use crate::mpv::mpv_available;
 use crate::ncm_cli::NcmCli;
 use crate::player::OfficialPlayer;
 use aloud_types::{
@@ -39,11 +38,10 @@ pub struct OfficialService {
     pub auth: Arc<AuthService>,
     pub player: Arc<OfficialPlayer>,
     pub credentials: Arc<CredentialStore>,
-    mpv: Arc<MpvManager>,
     cli: RwLock<Option<NcmCli>>,
     config: OfficialServiceConfig,
     quota_status: RwLock<QuotaStatus>,
-    /// True when keychain is usable and app credentials exist (play still may be unwired).
+    /// True when keychain is usable and app credentials exist (auth path).
     official_ready_for_auth: RwLock<bool>,
 }
 
@@ -52,18 +50,12 @@ impl OfficialService {
     pub fn new(config: OfficialServiceConfig) -> Self {
         let credentials = Arc::new(CredentialStore::new());
         let auth = Arc::new(AuthService::new(credentials.clone()));
-        let mpv = Arc::new(MpvManager::new(None));
-        let player = Arc::new(OfficialPlayer::new(
-            mpv.clone(),
-            auth.clone(),
-            credentials.clone(),
-        ));
+        let player = Arc::new(OfficialPlayer::new(auth.clone(), credentials.clone()));
 
         Self {
             auth,
             player,
             credentials,
-            mpv,
             cli: RwLock::new(None),
             config,
             quota_status: RwLock::new(QuotaStatus::default()),
@@ -75,7 +67,6 @@ impl OfficialService {
     pub fn with_components(
         credentials: Arc<CredentialStore>,
         auth: Arc<AuthService>,
-        mpv: Arc<MpvManager>,
         player: Arc<OfficialPlayer>,
         config: OfficialServiceConfig,
     ) -> Self {
@@ -83,7 +74,6 @@ impl OfficialService {
             auth,
             player,
             credentials,
-            mpv,
             cli: RwLock::new(None),
             config,
             quota_status: RwLock::new(QuotaStatus::default()),
@@ -112,6 +102,9 @@ impl OfficialService {
 
         match NcmCli::discover() {
             Ok(cli) => {
+                if let Err(e) = cli.ensure_player_mpv() {
+                    warn!("Could not ensure ncm-cli player=mpv: {e}");
+                }
                 if probe == KeychainProbeResult::Ready {
                     if let Ok(creds) = self.credentials.get_app_credentials() {
                         if let Err(e) = cli.sync_app_credentials(&creds.app_id, &creds.private_key)
@@ -121,18 +114,25 @@ impl OfficialService {
                     }
                 }
                 self.auth.set_cli(cli.clone()).await;
+                self.player.set_cli(cli.clone()).await;
                 *self.cli.write().await = Some(cli);
-                info!("ncm-cli discovered for official login");
+                info!("ncm-cli discovered for official login + play");
             }
             Err(e) => {
                 warn!("ncm-cli not available: {e}");
             }
         }
 
+        if !mpv_available() {
+            warn!("mpv not found on PATH — official play will stay not-ready");
+        }
+
         let auth_ready = probe == KeychainProbeResult::Ready
             && self.cli.read().await.is_some()
             && self.credentials.keychain_available();
         *self.official_ready_for_auth.write().await = auth_ready;
+
+        let _ = self.player.start().await;
 
         Ok(())
     }
@@ -142,40 +142,44 @@ impl OfficialService {
         *self.official_ready_for_auth.read().await
     }
 
-    /// Official playback layer target readiness for hand-off.
+    /// Official playback layer target readiness for hand-off and play.
     ///
-    /// Returns false while official play remains unwired (pending headless mpv
-    /// confirmation), even if login works. Also false when creds/keychain/cli missing.
+    /// Ready when keychain + app credentials + ncm-cli + mpv + logged-in session.
     pub async fn playback_target_ready(&self) -> bool {
-        // Play is intentionally unwired this PR — hand-off to-official must not
-        // report ready / HTTP 200.
-        false
+        self.playback_not_ready_detail().await.is_none()
     }
 
     /// Human-readable reason the official playback target is not ready (no secrets).
     pub async fn playback_target_not_ready_reason(&self) -> String {
+        self.playback_not_ready_detail()
+            .await
+            .unwrap_or_else(|| "Official playback target not ready".into())
+    }
+
+    async fn playback_not_ready_detail(&self) -> Option<String> {
         if !self.credentials.keychain_available() {
-            return "Keychain unavailable — official features degraded".into();
+            return Some("Keychain unavailable — official features degraded".into());
         }
         if !self.credentials.has_app_credentials() {
-            return "Official service not available - credentials not configured".into();
+            return Some("Official service not available - credentials not configured".into());
         }
         if self.cli.read().await.is_none() {
-            return "ncm-cli not available".into();
+            return Some("ncm-cli not available".into());
+        }
+        if !mpv_available() {
+            return Some("mpv not available — required for official play".into());
         }
         let status = self.auth.status().await;
         if !status.logged_in {
-            return "Official service not available - user not logged in".into();
+            return Some("Official service not available - user not logged in".into());
         }
-        "Official play unwired until headless mpv is confirmed (no window/Dock icon)".into()
+        None
     }
 
     /// Stop the service.
     pub async fn stop(&self) -> Result<(), ApiError> {
         info!("Stopping official service");
-        // Do not start/stop a competing MpvManager alongside ncm-cli's player.
-        // Official play is unwired; only clear local state.
-        let _ = self.player.stop().await;
+        let _ = self.player.shutdown().await;
         Ok(())
     }
 
@@ -305,6 +309,7 @@ impl OfficialService {
 
         if let Some(cli) = self.cli.read().await.clone() {
             let _ = cli.sync_app_credentials(&creds.app_id, &creds.private_key);
+            let _ = cli.ensure_player_mpv();
         }
 
         *self.official_ready_for_auth.write().await =
@@ -332,17 +337,11 @@ mod tests {
     fn create_test_service() -> OfficialService {
         let credentials = Arc::new(CredentialStore::with_service_name("com.aloud.test"));
         let auth = Arc::new(AuthService::new(credentials.clone()));
-        let mpv = Arc::new(MpvManager::new(None));
-        let player = Arc::new(OfficialPlayer::new(
-            mpv.clone(),
-            auth.clone(),
-            credentials.clone(),
-        ));
+        let player = Arc::new(OfficialPlayer::new(auth.clone(), credentials.clone()));
 
         OfficialService::with_components(
             credentials,
             auth,
-            mpv,
             player,
             OfficialServiceConfig::default(),
         )
@@ -360,7 +359,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_playback_target_not_ready() {
+    async fn test_playback_target_not_ready_without_login() {
         let service = create_test_service();
         assert!(!service.playback_target_ready().await);
         let reason = service.playback_target_not_ready_reason().await;

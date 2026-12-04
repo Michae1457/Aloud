@@ -1,20 +1,26 @@
-//! Official player - orchestrates NetEase Open Platform playback.
+//! Official player — Aloud-owned controls over ncm-cli + mpv.
 //!
 //! HARD CONSTRAINTS:
-//! - Streaming stays on official path: Open Platform API + official playback service + mpv
+//! - Streaming stays on official path: ncm-cli (Open Platform) + mpv
 //! - Never send streaming audio into a self-built audio engine
 //! - No unofficial APIs, no browser/HTMLAudio direct stream URLs
+//! - No competing Aloud-launched mpv; ncm-cli owns the player process
+//! - No Dock-hiding wrappers / no window embedding
 
 use crate::auth::AuthService;
 use crate::credentials::CredentialStore;
-use crate::mpv::MpvManager;
+use crate::mpv::{
+    list_ncm_mpv_pids, mpv_available, pid_alive, resolve_owned_mpv_pid, stop_owned_ncm_mpv,
+};
+use crate::ncm_cli::{CliPlayerState, NcmCli};
 use aloud_types::{
     OfficialPlayerState, OfficialTrack, PlayState, PlaybackError, QueueItem, QueueState, TrackId,
 };
 use chrono::Utc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
-use tracing::{debug, error, info, warn};
+use tokio::sync::{Mutex, RwLock, broadcast};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 /// Official player state events.
@@ -26,11 +32,14 @@ pub enum PlayerEvent {
     Error(String),
 }
 
-/// Official player - manages playback via official service + mpv.
+/// Official player - manages playback via ncm-cli (mpv under the hood).
 pub struct OfficialPlayer {
-    mpv: Arc<MpvManager>,
     auth: Arc<AuthService>,
     credentials: Arc<CredentialStore>,
+    cli: RwLock<Option<NcmCli>>,
+    /// mpv PID started for the current official play (ncm-cli socket only).
+    owned_mpv_pid: Mutex<Option<u32>>,
+    session_active: AtomicBool,
     state: RwLock<OfficialPlayerState>,
     queue: RwLock<QueueState>,
     event_tx: broadcast::Sender<PlayerEvent>,
@@ -38,21 +47,32 @@ pub struct OfficialPlayer {
 
 impl OfficialPlayer {
     /// Create a new official player.
-    pub fn new(
-        mpv: Arc<MpvManager>,
-        auth: Arc<AuthService>,
-        credentials: Arc<CredentialStore>,
-    ) -> Self {
+    pub fn new(auth: Arc<AuthService>, credentials: Arc<CredentialStore>) -> Self {
         let (event_tx, _) = broadcast::channel(100);
 
         Self {
-            mpv,
             auth,
             credentials,
+            cli: RwLock::new(None),
+            owned_mpv_pid: Mutex::new(None),
+            session_active: AtomicBool::new(false),
             state: RwLock::new(OfficialPlayerState::default()),
             queue: RwLock::new(QueueState::default()),
             event_tx,
         }
+    }
+
+    /// Attach discovered ncm-cli (called during official service start).
+    pub async fn set_cli(&self, cli: NcmCli) {
+        *self.cli.write().await = Some(cli);
+    }
+
+    async fn require_cli(&self) -> Result<NcmCli, PlaybackError> {
+        self.cli.read().await.clone().ok_or_else(|| {
+            PlaybackError::ServiceUnavailable(
+                "ncm-cli unavailable — install @music163/ncm-cli@0.1.7".into(),
+            )
+        })
     }
 
     /// Subscribe to player events.
@@ -60,9 +80,20 @@ impl OfficialPlayer {
         self.event_tx.subscribe()
     }
 
-    /// Get current player state.
+    /// Get current player state (refreshes from ncm-cli when a session is active).
     pub async fn get_state(&self) -> OfficialPlayerState {
-        self.state.read().await.clone()
+        if self.session_active.load(Ordering::SeqCst) {
+            if let Ok(cli) = self.require_cli().await {
+                if let Ok(cli_state) = cli.player_state().await {
+                    self.apply_cli_state(&cli_state).await;
+                }
+            }
+        }
+        let mut state = self.state.read().await.clone();
+        state.mpv_healthy = self.owned_mpv_healthy().await;
+        state.service_connected = self.credentials.has_app_credentials()
+            && self.cli.read().await.is_some();
+        state
     }
 
     /// Get current queue state.
@@ -70,42 +101,74 @@ impl OfficialPlayer {
         self.queue.read().await.clone()
     }
 
-    /// Play a track by encrypted ID.
-    ///
-    /// Official play via ncm-cli+mpv is intentionally **unwired** in this build
-    /// until PM confirms mpv shows neither a desktop window nor a Dock icon on
-    /// the target Mac. No mpv wrapper and no Tauri/libmpv embed are introduced.
-    /// Existing `/v1/official-player/*` contract is preserved; clients receive a
-    /// clear non-success error.
-    pub async fn play(&self, track_id: &str) -> Result<(), PlaybackError> {
-        if !self.credentials.keychain_available() || !self.credentials.has_app_credentials() {
-            return Err(PlaybackError::ServiceUnavailable(
-                "App credentials not configured".to_string(),
-            ));
-        }
+    /// Play a track by encrypted ID (and original ID when known).
+    pub async fn play(
+        &self,
+        encrypted_id: &str,
+        original_id: Option<i64>,
+    ) -> Result<(), PlaybackError> {
+        self.ensure_ready_for_play().await?;
 
-        let auth_status = self.auth.status().await;
-        if !auth_status.logged_in {
-            return Err(PlaybackError::ServiceUnavailable(
-                "Not logged in".to_string(),
-            ));
-        }
+        let original_id = self.resolve_original_id(encrypted_id, original_id).await?;
+        let cli = self.require_cli().await?;
 
-        warn!(
-            "Official play left unwired pending headless mpv confirmation (no window/Dock). track_len={}",
-            track_id.len()
+        // Snapshot ncm-cli mpv PIDs before play so cleanup only targets ours.
+        let before = list_ncm_mpv_pids();
+
+        info!(
+            target: "aloud_official::player",
+            encrypted_id_len = encrypted_id.len(),
+            "starting official play via ncm-cli"
         );
 
-        Err(PlaybackError::ServiceUnavailable(
-            "Official play unwired until headless mpv is confirmed (no window/Dock icon)"
-                .to_string(),
-        ))
+        {
+            let mut state = self.state.write().await;
+            state.state = PlayState::Buffering;
+            state.timestamp = Utc::now();
+            let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
+        }
+
+        if let Err(e) = cli.play_song(encrypted_id, original_id).await {
+            self.update_state(PlayState::Stopped).await;
+            return Err(e);
+        }
+
+        // Brief settle so ncm-cli's PlayerDaemon can spawn mpv.
+        tokio::time::sleep(tokio::time::Duration::from_millis(400)).await;
+        let owned = resolve_owned_mpv_pid(&before);
+        *self.owned_mpv_pid.lock().await = owned;
+        self.session_active.store(true, Ordering::SeqCst);
+
+        let track = self
+            .track_from_queue_or_ids(encrypted_id, original_id)
+            .await;
+
+        {
+            let mut state = self.state.write().await;
+            state.state = PlayState::Playing;
+            state.current_track = Some(track.clone());
+            state.position_ms = 0;
+            state.duration_ms = track.duration_ms;
+            state.mpv_healthy = owned.is_some_and(pid_alive) || mpv_available();
+            state.service_connected = true;
+            state.timestamp = Utc::now();
+            let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
+            let _ = self.event_tx.send(PlayerEvent::TrackStarted(track));
+        }
+
+        // Best-effort refresh from CLI state (title/artist/position).
+        if let Ok(cli_state) = cli.player_state().await {
+            self.apply_cli_state(&cli_state).await;
+        }
+
+        Ok(())
     }
 
     /// Pause playback.
     pub async fn pause(&self) -> Result<(), PlaybackError> {
         self.check_active_session()?;
-        self.mpv.pause().await?;
+        let cli = self.require_cli().await?;
+        cli.pause().await?;
         self.update_state(PlayState::Paused).await;
         Ok(())
     }
@@ -113,53 +176,61 @@ impl OfficialPlayer {
     /// Resume playback.
     pub async fn resume(&self) -> Result<(), PlaybackError> {
         self.check_active_session()?;
-        self.mpv.resume().await?;
+        let cli = self.require_cli().await?;
+        cli.resume().await?;
         self.update_state(PlayState::Playing).await;
         Ok(())
     }
 
-    /// Stop playback.
+    /// Stop playback and clean up the owned ncm-cli mpv if `stop` leaves it behind.
     pub async fn stop(&self) -> Result<(), PlaybackError> {
-        if self.mpv.is_healthy() {
-            self.mpv.stop_playback().await?;
+        if let Ok(cli) = self.require_cli().await {
+            if let Err(e) = cli.stop().await {
+                warn!(
+                    target: "aloud_official::player",
+                    "ncm-cli stop returned error (continuing owned-mpv cleanup): {e}"
+                );
+            }
         }
+
+        // Known issue: ncm-cli stop may leave mpv running — stop only our PID.
+        let owned = self.owned_mpv_pid.lock().await.take();
+        if let Some(pid) = owned {
+            tokio::task::spawn_blocking(move || {
+                let _ = stop_owned_ncm_mpv(pid);
+            })
+            .await
+            .ok();
+        }
+
+        self.session_active.store(false, Ordering::SeqCst);
 
         let mut state = self.state.write().await;
         state.state = PlayState::Stopped;
         state.current_track = None;
         state.position_ms = 0;
+        state.mpv_healthy = false;
         state.timestamp = Utc::now();
-
         let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
         Ok(())
     }
 
-    /// Seek to position.
-    ///
-    /// NOTE: Seek may not be supported by official service.
-    /// If not supported, returns PLAYBACK_SEEK_UNSUPPORTED error.
-    pub async fn seek(&self, position_ms: u64) -> Result<(), PlaybackError> {
-        self.check_active_session()?;
-
-        warn!("Seek stability with official service is unverified");
-
-        self.mpv.seek(position_ms as f64 / 1000.0).await?;
-
-        let mut state = self.state.write().await;
-        state.position_ms = position_ms;
-        state.timestamp = Utc::now();
-
-        Ok(())
+    /// Seek — intentionally not hard-wired for official path.
+    pub async fn seek(&self, _position_ms: u64) -> Result<(), PlaybackError> {
+        Err(PlaybackError::SeekUnsupported)
     }
 
-    /// Set volume.
+    /// Set volume (0.0 – 1.0 → ncm-cli 0–100).
     pub async fn set_volume(&self, volume: f32) -> Result<(), PlaybackError> {
-        let vol = (volume.clamp(0.0, 1.0) * 100.0) as f64;
-        self.mpv.set_volume(vol).await?;
+        let volume = volume.clamp(0.0, 1.0);
+        let cli = self.require_cli().await?;
+        let level = (volume * 100.0).round() as u8;
+        cli.volume(level).await?;
 
         let mut state = self.state.write().await;
         state.volume = volume;
-
+        state.timestamp = Utc::now();
+        let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
         Ok(())
     }
 
@@ -195,7 +266,9 @@ impl OfficialPlayer {
 
         if let Some(pos) = queue.items.iter().position(|i| i.queue_id == queue_id) {
             let removed = queue.items.remove(pos);
-            queue.total_duration_ms = queue.total_duration_ms.saturating_sub(removed.track.duration_ms);
+            queue.total_duration_ms = queue
+                .total_duration_ms
+                .saturating_sub(removed.track.duration_ms);
 
             for (i, item) in queue.items.iter_mut().enumerate() {
                 item.position = i;
@@ -205,41 +278,185 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Check mpv and service health.
+    /// Health: ncm-cli present and (if session) owned mpv still alive.
     pub async fn health_check(&self) -> Result<bool, PlaybackError> {
-        let mpv_healthy = self.mpv.health_check().await.unwrap_or(false);
+        let cli_ok = self.cli.read().await.is_some();
+        let mpv_ok = if self.session_active.load(Ordering::SeqCst) {
+            self.owned_mpv_healthy().await
+        } else {
+            mpv_available()
+        };
 
         let mut state = self.state.write().await;
-        state.mpv_healthy = mpv_healthy;
-        state.service_connected = self.credentials.has_app_credentials();
+        state.mpv_healthy = mpv_ok;
+        state.service_connected = self.credentials.has_app_credentials() && cli_ok;
 
-        Ok(mpv_healthy)
+        Ok(cli_ok && mpv_available())
     }
 
-    /// Start the player (initialize mpv).
+    /// Start path no longer launches a competing mpv.
     pub async fn start(&self) -> Result<(), PlaybackError> {
-        self.mpv.start().await?;
-
         let mut state = self.state.write().await;
-        state.mpv_healthy = true;
-        state.service_connected = self.credentials.has_app_credentials();
-
+        state.mpv_healthy = mpv_available();
+        state.service_connected = self.credentials.has_app_credentials()
+            && self.cli.read().await.is_some();
         Ok(())
     }
 
-    /// Stop the player (shutdown mpv).
+    /// Shutdown: stop playback + owned mpv cleanup.
     pub async fn shutdown(&self) -> Result<(), PlaybackError> {
-        self.mpv.stop().await?;
-
+        let _ = self.stop().await;
         let mut state = self.state.write().await;
         state.mpv_healthy = false;
         state.state = PlayState::Stopped;
-
         Ok(())
     }
 
+    async fn ensure_ready_for_play(&self) -> Result<(), PlaybackError> {
+        if !self.credentials.keychain_available() || !self.credentials.has_app_credentials() {
+            return Err(PlaybackError::ServiceUnavailable(
+                "App credentials not configured".to_string(),
+            ));
+        }
+        if self.cli.read().await.is_none() {
+            return Err(PlaybackError::ServiceUnavailable(
+                "ncm-cli not available".to_string(),
+            ));
+        }
+        if !mpv_available() {
+            return Err(PlaybackError::MpvFailed(
+                "mpv not found on PATH (required for official play)".into(),
+            ));
+        }
+        let auth_status = self.auth.status().await;
+        if !auth_status.logged_in {
+            return Err(PlaybackError::ServiceUnavailable(
+                "Not logged in".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn resolve_original_id(
+        &self,
+        encrypted_id: &str,
+        original_id: Option<i64>,
+    ) -> Result<i64, PlaybackError> {
+        if let Some(id) = original_id.filter(|v| *v != 0) {
+            return Ok(id);
+        }
+
+        {
+            let state = self.state.read().await;
+            if let Some(track) = state.current_track.as_ref() {
+                if track.id.encrypted_id == encrypted_id && track.id.original_id != 0 {
+                    return Ok(track.id.original_id);
+                }
+            }
+        }
+
+        {
+            let queue = self.queue.read().await;
+            if let Some(item) = queue
+                .items
+                .iter()
+                .find(|i| i.track.id.encrypted_id == encrypted_id)
+            {
+                if item.track.id.original_id != 0 {
+                    return Ok(item.track.id.original_id);
+                }
+            }
+        }
+
+        Err(PlaybackError::ServiceUnavailable(
+            "originalId is required for official play (pass PlayRequest.originalId or queue the track first)"
+                .into(),
+        ))
+    }
+
+    async fn track_from_queue_or_ids(&self, encrypted_id: &str, original_id: i64) -> OfficialTrack {
+        if let Some(item) = self
+            .queue
+            .read()
+            .await
+            .items
+            .iter()
+            .find(|i| i.track.id.encrypted_id == encrypted_id)
+        {
+            return item.track.clone();
+        }
+        OfficialTrack {
+            id: TrackId::new(encrypted_id.to_string(), original_id),
+            title: String::new(),
+            artist: String::new(),
+            album: None,
+            duration_ms: 0,
+            cover_url: None,
+            playable: true,
+            unavailable_reason: None,
+        }
+    }
+
+    async fn apply_cli_state(&self, cli_state: &CliPlayerState) {
+        let play_state = match cli_state.status.as_str() {
+            "playing" | "play" => PlayState::Playing,
+            "paused" | "pause" => PlayState::Paused,
+            "buffering" | "loading" => PlayState::Buffering,
+            _ => {
+                if self.session_active.load(Ordering::SeqCst) {
+                    PlayState::Playing
+                } else {
+                    PlayState::Stopped
+                }
+            }
+        };
+
+        let mpv_healthy = self
+            .owned_mpv_pid
+            .lock()
+            .await
+            .is_some_and(|p| pid_alive(p));
+
+        let mut state = self.state.write().await;
+        state.state = play_state;
+        state.position_ms = (cli_state.position_secs * 1000.0).max(0.0) as u64;
+        if let Some(d) = cli_state.duration_secs {
+            state.duration_ms = (d * 1000.0).max(0.0) as u64;
+        }
+        if let Some(vol) = cli_state.volume {
+            state.volume = (vol / 100.0).clamp(0.0, 1.0) as f32;
+        }
+
+        if let Some(track) = state.current_track.as_mut() {
+            if let Some(ref title) = cli_state.title {
+                if !title.is_empty() {
+                    track.title = title.clone();
+                }
+            }
+            if let Some(ref artist) = cli_state.artist {
+                if !artist.is_empty() {
+                    track.artist = artist.clone();
+                }
+            }
+            if let Some(d) = cli_state.duration_secs {
+                track.duration_ms = (d * 1000.0).max(0.0) as u64;
+            }
+        }
+
+        state.mpv_healthy = mpv_healthy;
+        state.timestamp = Utc::now();
+        let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
+    }
+
+    async fn owned_mpv_healthy(&self) -> bool {
+        match *self.owned_mpv_pid.lock().await {
+            Some(pid) => pid_alive(pid) && list_ncm_mpv_pids().contains(&pid),
+            None => false,
+        }
+    }
+
     fn check_active_session(&self) -> Result<(), PlaybackError> {
-        if !self.mpv.is_healthy() {
+        if !self.session_active.load(Ordering::SeqCst) {
             return Err(PlaybackError::NoSession);
         }
         Ok(())
@@ -249,7 +466,6 @@ impl OfficialPlayer {
         let mut state = self.state.write().await;
         state.state = play_state;
         state.timestamp = Utc::now();
-
         let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
     }
 }
@@ -261,9 +477,7 @@ mod tests {
     fn create_test_player() -> OfficialPlayer {
         let credentials = Arc::new(CredentialStore::with_service_name("com.aloud.test"));
         let auth = Arc::new(AuthService::new(credentials.clone()));
-        let mpv = Arc::new(MpvManager::new(None));
-
-        OfficialPlayer::new(mpv, auth, credentials)
+        OfficialPlayer::new(auth, credentials)
     }
 
     #[tokio::test]
@@ -304,8 +518,37 @@ mod tests {
     #[tokio::test]
     async fn test_play_without_credentials() {
         let player = create_test_player();
-        let result = player.play("test_track_id").await;
+        let result = player.play("test_track_id", Some(1)).await;
 
         assert!(matches!(result, Err(PlaybackError::ServiceUnavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn test_seek_unsupported() {
+        let player = create_test_player();
+        let result = player.seek(1000).await;
+        assert!(matches!(result, Err(PlaybackError::SeekUnsupported)));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_original_id_from_queue() {
+        let player = create_test_player();
+        let enc = "B".repeat(32);
+        player
+            .queue_add(OfficialTrack {
+                id: TrackId::new(enc.clone(), 1847219367),
+                title: "THOME".into(),
+                artist: "Beautiful".into(),
+                album: None,
+                duration_ms: 0,
+                cover_url: None,
+                playable: true,
+                unavailable_reason: None,
+            })
+            .await
+            .unwrap();
+
+        let id = player.resolve_original_id(&enc, None).await.unwrap();
+        assert_eq!(id, 1847219367);
     }
 }

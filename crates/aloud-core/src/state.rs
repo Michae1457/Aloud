@@ -1,7 +1,7 @@
 //! Application state shared across handlers.
 
 use aloud_library::{Database, ImportService, MatcherService};
-use aloud_official::{AuthService, CredentialStore, MpvManager, OfficialPlayer, OfficialService};
+use aloud_official::OfficialService;
 use aloud_playback::{HandoffManager, LayerManager, ScrobbleClient};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -87,18 +87,11 @@ impl AppState {
     /// Initialize services (called on server start).
     ///
     /// Keychain is probed with a fail-fast timeout inside official.start().
-    /// HTTP/WS still come up when keychain is denied or official play is unwired.
+    /// HTTP/WS still come up when keychain is denied or official play is not ready.
     pub async fn initialize(&self) -> Result<(), anyhow::Error> {
         self.official.start().await?;
 
-        // Official layer availability for hand-off requires a ready playback target.
-        // Login may work while play remains unwired — do not mark official available
-        // until playback_target_ready() is true.
-        let official_available = self.official.playback_target_ready().await;
-        self.playback
-            .layer
-            .set_official_available(official_available)
-            .await;
+        let official_available = self.refresh_official_availability().await;
 
         tracing::info!(
             "Services initialized. Official playback available: {}. Scrobble: {}",
@@ -107,6 +100,16 @@ impl AppState {
         );
 
         Ok(())
+    }
+
+    /// Recompute official layer availability from live login / credentials / ncm-cli / mpv.
+    pub async fn refresh_official_availability(&self) -> bool {
+        let official_available = self.official.playback_target_ready().await;
+        self.playback
+            .layer
+            .set_official_available(official_available)
+            .await;
+        official_available
     }
 
     /// Shutdown services.

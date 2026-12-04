@@ -1,16 +1,16 @@
 //! Official NetEase path via `@music163/ncm-cli` only.
 //!
-//! This module currently wires **login / logout / login-check**. Official play
-//! through ncm-cli+mpv is intentionally **not** wired here until PM confirms
-//! that mpv shows neither a desktop window nor a Dock icon on the target Mac.
+//! Login / logout / login-check and official play controls (play / pause /
+//! resume / stop / volume / state) go through this CLI. Default player is mpv
+//! (owned by ncm-cli's PlayerDaemon). Aloud owns the UX controls via `/v1`.
 //!
 //! HARD CONSTRAINTS:
 //! - Personal developer apps must not call Open Platform HTTP APIs directly.
 //! - Never put PrivateKey / tokens on argv or in logs.
 //! - No orpheus / NeteaseMusic.app GUI.
-//! - Do not invent mpv wrapper scripts in this PR.
+//! - Do not invent mpv wrapper scripts; do not embed mpv in the Aloud window.
 
-use aloud_types::{AuthError, UserInfo};
+use aloud_types::{AuthError, PlaybackError, UserInfo};
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use tracing::{debug, info};
 
 const DEFAULT_CLI: &str = "ncm-cli";
 const CREDENTIALS_FILE: &str = "credentials.enc.json";
+const CONFIG_FILE: &str = "config.json";
 
 /// Result of starting a background QR login.
 #[derive(Debug, Clone)]
@@ -42,7 +43,20 @@ pub enum LoginCheck {
     Error { message: String },
 }
 
-/// Thin wrapper around the official `ncm-cli` binary (auth surface only).
+/// Parsed `ncm-cli state --output json` snapshot (no stream URLs / secrets).
+#[derive(Debug, Clone, Default)]
+pub struct CliPlayerState {
+    pub status: String,
+    pub position_secs: f64,
+    pub duration_secs: Option<f64>,
+    pub volume: Option<f64>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub encrypted_id: Option<String>,
+    pub original_id: Option<i64>,
+}
+
+/// Thin wrapper around the official `ncm-cli` binary (auth + play controls).
 #[derive(Debug, Clone)]
 pub struct NcmCli {
     bin: PathBuf,
@@ -180,6 +194,153 @@ impl NcmCli {
                 }
                 return Err(AuthError::RefreshFailed(sanitize_cli_message(&Some(msg))));
             }
+        }
+        Ok(())
+    }
+
+    /// Ensure ncm-cli's config selects mpv (never orpheus / NetEase GUI).
+    /// Writes `config.json` only — no credentials on argv.
+    pub fn ensure_player_mpv(&self) -> Result<(), PlaybackError> {
+        let config_dir = ncm_config_dir().map_err(|_| {
+            PlaybackError::ServiceUnavailable("ncm-cli config dir unavailable".into())
+        })?;
+        std::fs::create_dir_all(&config_dir).map_err(|e| {
+            PlaybackError::ServiceUnavailable(format!("ncm-cli config dir: {e}"))
+        })?;
+
+        let path = config_dir.join(CONFIG_FILE);
+        let mut obj = if path.exists() {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| serde_json::json!({}))
+        } else {
+            serde_json::json!({})
+        };
+        if !obj.is_object() {
+            obj = serde_json::json!({});
+        }
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("player".into(), Value::String("mpv".into()));
+        }
+        let bytes = serde_json::to_vec_pretty(&obj).map_err(|e| {
+            PlaybackError::ServiceUnavailable(format!("config serialize: {e}"))
+        })?;
+        atomic_write_0600(&path, &bytes).map_err(|e| {
+            PlaybackError::ServiceUnavailable(format!("config write: {e}"))
+        })?;
+        debug!(target: "aloud_official::ncm_cli", "ensured ncm-cli player=mpv");
+        Ok(())
+    }
+
+    /// Play a single song via official CLI (ncm-cli starts its own headless mpv).
+    pub async fn play_song(
+        &self,
+        encrypted_id: &str,
+        original_id: i64,
+    ) -> Result<(), PlaybackError> {
+        self.ensure_player_mpv()?;
+        let original = original_id.to_string();
+        let (status, stdout, stderr) = self
+            .run(
+                &[
+                    "play",
+                    "--song",
+                    "--encrypted-id",
+                    encrypted_id,
+                    "--original-id",
+                    &original,
+                    "--output",
+                    "json",
+                ],
+                StdDuration::from_secs(60),
+            )
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?;
+
+        if let Some(v) = parse_json_output(&stdout).or_else(|| parse_json_output(&stderr)) {
+            if v.get("success") == Some(&Value::Bool(false)) {
+                let msg = first_string(&v, &["message", "error", "reason"])
+                    .unwrap_or_else(|| "ncm-cli play failed".into());
+                return Err(classify_play_failure(&msg));
+            }
+        } else if status != 0 {
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &stderr.or(stdout),
+            )));
+        }
+
+        info!(
+            target: "aloud_official::ncm_cli",
+            encrypted_id_len = encrypted_id.len(),
+            "ncm-cli play --song accepted"
+        );
+        Ok(())
+    }
+
+    pub async fn pause(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["pause", "--output", "json"]).await
+    }
+
+    pub async fn resume(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["resume", "--output", "json"]).await
+    }
+
+    pub async fn stop(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["stop", "--output", "json"]).await
+    }
+
+    /// Volume level 0–100 (ncm-cli scale).
+    pub async fn volume(&self, level: u8) -> Result<(), PlaybackError> {
+        let level = level.min(100).to_string();
+        self.control_ok(&["volume", &level, "--output", "json"])
+            .await
+    }
+
+    pub async fn player_state(&self) -> Result<CliPlayerState, PlaybackError> {
+        let (status, stdout, stderr) = self
+            .run(&["state", "--output", "json"], StdDuration::from_secs(15))
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?;
+
+        let v = parse_json_output(&stdout)
+            .or_else(|| parse_json_output(&stderr))
+            .ok_or_else(|| {
+                if status != 0 {
+                    PlaybackError::ServiceUnavailable(sanitize_cli_message(&stderr.or(stdout)))
+                } else {
+                    PlaybackError::ServiceUnavailable("ncm-cli state returned no JSON".into())
+                }
+            })?;
+
+        if v.get("success") == Some(&Value::Bool(false)) {
+            let msg = first_string(&v, &["message"]).unwrap_or_else(|| "state failed".into());
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &Some(msg),
+            )));
+        }
+
+        Ok(parse_cli_player_state(&v))
+    }
+
+    async fn control_ok(&self, args: &[&str]) -> Result<(), PlaybackError> {
+        let (status, stdout, stderr) = self
+            .run(args, StdDuration::from_secs(30))
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?;
+
+        if let Some(v) = parse_json_output(&stdout).or_else(|| parse_json_output(&stderr)) {
+            if v.get("success") == Some(&Value::Bool(false)) {
+                let msg = first_string(&v, &["message", "error"])
+                    .unwrap_or_else(|| format!("ncm-cli {} failed", args.first().unwrap_or(&"")));
+                return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                    &Some(msg),
+                )));
+            }
+            return Ok(());
+        }
+        if status != 0 {
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &stderr.or(stdout),
+            )));
         }
         Ok(())
     }
@@ -418,6 +579,8 @@ fn sanitize_cli_message(msg: &Option<String>) -> String {
         "access_token",
         "refresh_token",
         "Bearer ",
+        "http://",
+        "https://",
     ] {
         if let Some(idx) = out.find(needle) {
             out = format!("{}[redacted]", &out[..idx]);
@@ -429,6 +592,86 @@ fn sanitize_cli_message(msg: &Option<String>) -> String {
         out = out.replace(home_s.as_ref(), "~");
     }
     out
+}
+
+fn classify_play_failure(message: &str) -> PlaybackError {
+    let lower = message.to_lowercase();
+    if lower.contains("不可播")
+        || lower.contains("unplayable")
+        || lower.contains("no copyright")
+        || lower.contains("版权")
+        || lower.contains("playflag")
+        || lower.contains("visible")
+    {
+        return PlaybackError::TrackUnavailable(sanitize_cli_message(&Some(message.to_string())));
+    }
+    if lower.contains("未登录") || lower.contains("not login") || lower.contains("not logged") {
+        return PlaybackError::ServiceUnavailable("Not logged in".into());
+    }
+    PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(message.to_string())))
+}
+
+fn parse_cli_player_state(v: &Value) -> CliPlayerState {
+    let state = v.get("state").unwrap_or(v);
+    let current = state
+        .get("current")
+        .or_else(|| state.get("track"))
+        .or_else(|| state.get("song"))
+        .or_else(|| v.get("current"))
+        .unwrap_or(state);
+
+    let status = first_string(state, &["status", "state", "playState", "playbackState"])
+        .or_else(|| first_string(v, &["status"]))
+        .unwrap_or_else(|| "stopped".into())
+        .to_lowercase();
+
+    let position_secs = first_f64(state, &["position", "positionSecs", "currentTime", "time"])
+        .or_else(|| first_f64(v, &["position"]))
+        .unwrap_or(0.0);
+    // ncm-cli may report position in ms when value is large.
+    let position_secs = if position_secs > 10_000.0 {
+        position_secs / 1000.0
+    } else {
+        position_secs
+    };
+
+    let duration_secs = first_f64(state, &["duration", "durationSecs", "length"])
+        .or_else(|| first_f64(current, &["duration", "durationSecs", "dt"]))
+        .map(|d| if d > 10_000.0 { d / 1000.0 } else { d });
+
+    let volume = first_f64(state, &["volume", "vol"]);
+
+    CliPlayerState {
+        status,
+        position_secs,
+        duration_secs,
+        volume,
+        title: first_string(current, &["title", "name", "songName"]),
+        artist: first_string(current, &["artist", "artists", "arName", "singer"]),
+        encrypted_id: first_string(
+            current,
+            &["encryptedId", "encrypted_id", "id", "songId"],
+        )
+        .filter(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())),
+        original_id: first_i64(current, &["originalId", "original_id", "id", "songId"]),
+    }
+}
+
+fn first_f64(v: &Value, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(n) = v.get(*key).and_then(|x| x.as_f64()) {
+            return Some(n);
+        }
+        if let Some(n) = v.get(*key).and_then(|x| x.as_i64()) {
+            return Some(n as f64);
+        }
+        if let Some(s) = v.get(*key).and_then(|x| x.as_str()) {
+            if let Ok(n) = s.parse::<f64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
 }
 
 fn qr_svg_data_url(content: &str) -> String {
@@ -509,5 +752,29 @@ mod tests {
         let v: Value = serde_json::from_slice(&blob).unwrap();
         assert!(v.get("iv").and_then(|x| x.as_str()).is_some());
         assert!(v.get("data").and_then(|x| x.as_str()).is_some());
+    }
+
+    #[test]
+    fn parse_state_stopped_snapshot() {
+        let v = serde_json::json!({
+            "success": true,
+            "state": {
+                "status": "stopped",
+                "position": 0,
+                "volume": null,
+                "currentIndex": 0,
+                "queueLength": 0
+            }
+        });
+        let s = parse_cli_player_state(&v);
+        assert_eq!(s.status, "stopped");
+        assert_eq!(s.position_secs, 0.0);
+    }
+
+    #[test]
+    fn sanitize_redacts_urls() {
+        let msg = sanitize_cli_message(&Some("fail https://music.163.com/song/media/outer/url".into()));
+        assert!(msg.contains("[redacted]"));
+        assert!(!msg.contains("music.163.com"));
     }
 }

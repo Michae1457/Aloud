@@ -137,6 +137,10 @@ impl Default for OfficialPlayerState {
 pub struct PlayRequest {
     /// Track to play (by encrypted ID).
     pub track_id: String,
+    /// Numeric original ID required by `ncm-cli play --song`.
+    /// Optional for backward compatibility; resolved from queue when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_id: Option<i64>,
 }
 
 /// Seek request (may not be supported).
