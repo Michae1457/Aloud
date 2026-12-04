@@ -15,6 +15,12 @@ export interface Track {
   hasFile: boolean;
   fileConfirmed: boolean;
   filePath?: string;
+  /**
+   * Official catalog flag. `false` stays visible but must not be played or queued.
+   * Omitted on local files and older callers — those are not catalog-unplayable.
+   */
+  playable?: boolean;
+  unavailableReason?: string;
 }
 
 export interface TrackVersion {

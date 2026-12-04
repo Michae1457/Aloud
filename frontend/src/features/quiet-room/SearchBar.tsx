@@ -4,23 +4,25 @@ import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 
 interface SearchBarProps {
+  value: string;
   onSearch: (query: string) => void;
   placeholder?: string;
   className?: string;
 }
 
-export function SearchBar({ onSearch, placeholder = '搜索曲库', className }: SearchBarProps) {
-  const [query, setQuery] = useState('');
+export function SearchBar({
+  value,
+  onSearch,
+  placeholder = '搜索曲库',
+  className,
+}: SearchBarProps) {
   const [focused, setFocused] = useState(false);
 
   const handleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setQuery(value);
-    onSearch(value);
+    onSearch(e.target.value);
   }, [onSearch]);
 
   const handleClear = () => {
-    setQuery('');
     onSearch('');
   };
 
@@ -35,14 +37,14 @@ export function SearchBar({ onSearch, placeholder = '搜索曲库', className }:
       <SearchIcon className="text-text-tertiary" />
       <input
         type="text"
-        value={query}
+        value={value}
         onChange={handleChange}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         placeholder={placeholder}
         className="flex-1 bg-transparent text-text-primary placeholder:text-text-muted text-sm outline-none"
       />
-      {query && (
+      {value && (
         <button
           onClick={handleClear}
           className="text-text-tertiary hover:text-text-secondary"
