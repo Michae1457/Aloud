@@ -199,6 +199,10 @@ export function QuietRoomView() {
     };
   }, [panel, blocked]);
 
+  const onLyricsFailure = useCallback((error: unknown) => {
+    rememberFailure(error, setQuotaStopped, setAuth);
+  }, []);
+
   const onQueryChange = useCallback((value: string) => {
     setQuery(value);
     if (!value.trim()) {
@@ -311,12 +315,15 @@ export function QuietRoomView() {
             <ListeningStage
               track={currentTrack}
               queue={queue}
+              auth={auth}
+              quotaStopped={quotaStopped}
               lyricsOpen={lyricsOpen && Boolean(currentTrack)}
               onToggleLyrics={() => setLyricsOpen((open) => !open)}
               onOpenParallelLives={() => currentTrack && openParallelLives(currentTrack.id)}
               onOpenTeach={() => currentTrack && openTeachStructure(currentTrack)}
               onLoadToDeckA={() => void handleLoadToDeckA(currentTrack)}
               onPlay={(track) => void runTransport(track, 'play')}
+              onLyricsFailure={onLyricsFailure}
             />
           </div>
         ) : (
@@ -493,33 +500,48 @@ function CatalogBody({
 function ListeningStage({
   track,
   queue,
+  auth,
+  quotaStopped,
   lyricsOpen,
   onToggleLyrics,
   onOpenParallelLives,
   onOpenTeach,
   onLoadToDeckA,
   onPlay,
+  onLyricsFailure,
 }: {
   track: Track | null;
   queue: QueueItem[];
+  auth: AuthGate;
+  quotaStopped: boolean;
   lyricsOpen: boolean;
   onToggleLyrics: () => void;
   onOpenParallelLives: () => void;
   onOpenTeach: () => void;
   onLoadToDeckA: () => void;
   onPlay: (track: Track) => void;
+  onLyricsFailure: (error: unknown) => void;
 }) {
+  const lyricsVisible = lyricsOpen && track?.source === 'netease';
   return (
     <NowPlaying
       track={track}
-      lyricsOpen={lyricsOpen}
+      lyricsOpen={lyricsVisible}
       onToggleLyrics={onToggleLyrics}
       onOpenParallelLives={onOpenParallelLives}
       onOpenTeach={onOpenTeach}
       onLoadToDeckA={onLoadToDeckA}
     >
-      {lyricsOpen && track ? <LyricsPane key={track.id} trackId={track.id} /> : null}
-      <div className={lyricsOpen && track ? 'mt-8' : undefined}>
+      {lyricsVisible && track ? (
+        <LyricsPane
+          key={track.id}
+          trackId={track.id}
+          auth={auth}
+          quotaStopped={quotaStopped}
+          onFailure={onLyricsFailure}
+        />
+      ) : null}
+      <div className={lyricsVisible ? 'mt-8' : undefined}>
         <Queue items={queue} currentTrackId={track?.id} onPlay={onPlay} />
       </div>
     </NowPlaying>
@@ -631,16 +653,18 @@ function NowPlaying({
                   听结构
                 </Button>
               )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                aria-pressed={lyricsOpen}
-                className={lyricsOpen ? 'bg-white/[0.12]' : undefined}
-                onClick={onToggleLyrics}
-              >
-                歌词
-              </Button>
+              {track.source === 'netease' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  aria-pressed={lyricsOpen}
+                  className={lyricsOpen ? 'bg-white/[0.12]' : undefined}
+                  onClick={onToggleLyrics}
+                >
+                  歌词
+                </Button>
+              )}
             </div>
 
             {showFileMatchPrompt && (
@@ -695,13 +719,25 @@ function NowPlaying({
   );
 }
 
-function LyricsPane({ trackId }: { trackId: string }) {
+function LyricsPane({
+  trackId,
+  auth,
+  quotaStopped,
+  onFailure,
+}: {
+  trackId: string;
+  auth: AuthGate;
+  quotaStopped: boolean;
+  onFailure: (error: unknown) => void;
+}) {
   const openSettings = useAppStore((s) => s.openSettings);
   const [lyrics, setLyrics] = useState<string | null>(null);
   const [translated, setTranslated] = useState<string | null>(null);
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'denied' | 'quota'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const catalogBlocked = quotaStopped || auth !== 'in';
 
   useEffect(() => {
+    if (catalogBlocked) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -713,9 +749,10 @@ function LyricsPane({ trackId }: { trackId: string }) {
           setPhase('ready');
         } catch (error) {
           if (cancelled) return;
-          const kind = noteOfficialFailure(error);
-          setPhase(kind === 'quota' ? 'quota' : kind === 'relogin' ? 'denied' : 'ready');
+          onFailure(error);
           setLyrics(null);
+          setTranslated(null);
+          setPhase('failed');
         }
       })();
     }, 0);
@@ -723,12 +760,12 @@ function LyricsPane({ trackId }: { trackId: string }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [trackId]);
+  }, [trackId, catalogBlocked, onFailure]);
 
-  if (phase === 'quota') {
+  if (quotaStopped) {
     return <p className="text-sm text-text-secondary">{QUOTA_EXCEEDED_NOTICE}</p>;
   }
-  if (phase === 'denied') {
+  if (auth !== 'in') {
     return (
       <div>
         <p className="text-sm text-text-secondary">{LOGIN_EXPIRED_NOTICE}</p>
@@ -738,6 +775,7 @@ function LyricsPane({ trackId }: { trackId: string }) {
       </div>
     );
   }
+  if (phase === 'failed') return null;
 
   const text = lyrics?.trim() ? lyrics : '';
   return (
