@@ -3,7 +3,7 @@
 //! The shell owns:
 //! - Window management
 //! - Native file/folder pickers
-//! - Process lifetime of aloud-core, official playback, and mpv
+//! - Process lifetime of aloud-core, the bundled file dual-deck process, and mpv
 //!
 //! HARD CONSTRAINTS:
 //! - The UI process must NOT hold keys, stream URLs, or absolute filesystem paths
@@ -12,8 +12,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod file_engine;
 
-use std::sync::Arc;
+use std::sync::Mutex;
 use tauri::Manager;
 use tokio::sync::RwLock;
 use tracing::{error, info};
@@ -24,6 +25,8 @@ use aloud_core::{Config, Server};
 pub struct AppState {
     core_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
     core_addr: RwLock<Option<std::net::SocketAddr>>,
+    /// Child we spawned. Empty when an existing listener was reused.
+    file_engine: Mutex<Option<std::process::Child>>,
 }
 
 #[tokio::main]
@@ -41,9 +44,10 @@ async fn main() {
     let app_state = AppState {
         core_handle: RwLock::new(None),
         core_addr: RwLock::new(None),
+        file_engine: Mutex::new(None),
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -65,16 +69,26 @@ async fn main() {
                 if let Err(e) = start_core_service(&handle).await {
                     error!("Failed to start core service: {}", e);
                 }
+                // Failure here must not take down core or the official path.
+                if let Err(err) = start_file_engine(&handle).await {
+                    error!("{err}");
+                }
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(|_window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 info!("Window close requested");
             }
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            stop_file_engine(app_handle);
+        }
+    });
 }
 
 async fn start_core_service(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -98,4 +112,55 @@ async fn start_core_service(app: &tauri::AppHandle) -> Result<(), Box<dyn std::e
     info!("Core service started on http://{}", actual_addr);
 
     Ok(())
+}
+
+async fn start_file_engine(app: &tauri::AppHandle) -> Result<(), String> {
+    let support = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| file_engine::DATA_DIR_FAILED.to_string())?;
+    std::fs::create_dir_all(&support).map_err(|_| file_engine::DATA_DIR_FAILED.to_string())?;
+
+    let mut extra_dirs = Vec::new();
+    if let Ok(dir) = app.path().executable_dir() {
+        extra_dirs.push(dir);
+    }
+    if let Ok(dir) = app.path().resource_dir() {
+        extra_dirs.push(dir);
+    }
+    let binary = file_engine::locate_engine_binary(&extra_dirs)
+        .ok_or_else(|| file_engine::BIN_MISSING.to_string())?;
+
+    let core_url = {
+        let state = app.state::<AppState>();
+        let guard = state.core_addr.read().await;
+        guard.as_ref().copied().map(file_engine::core_http_url)
+    };
+    let plan = file_engine::LaunchPlan {
+        binary,
+        db_path: file_engine::engine_db_path(&support),
+        work_dir: support,
+        bind_addr: file_engine::normalize_bind_addr(
+            std::env::var("ALOUD_FILE_ENGINE_ADDR").ok().as_deref(),
+        ),
+        core_url,
+        nolan_base: file_engine::choose_nolan_base([
+            std::env::var("ALOUD_NOLAN_BASE").ok(),
+            std::env::var("NEXT_PUBLIC_LISTEN_URL").ok(),
+        ]),
+        log_file: None,
+    };
+    let state = app.state::<AppState>();
+    file_engine::ensure_running(&plan, &state.file_engine).await
+}
+
+fn stop_file_engine(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let mut slot = state
+        .file_engine
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(mut child) = slot.take() {
+        file_engine::stop_child(&mut child);
+    }
 }

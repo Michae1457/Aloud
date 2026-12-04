@@ -37,7 +37,7 @@
       "icons/icon.ico"
     ],
     "resources": [],
-    "externalBin": [],
+    "externalBin": ["binaries/aloud-file-engine"],
     "copyright": "",
     "category": "Music",
     "shortDescription": "Personal music practice companion",

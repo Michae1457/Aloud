@@ -1,6 +1,10 @@
 # Rust
 /target
 src-tauri/target
+# Staged by src-tauri/build.rs for the desktop bundle. Not source.
+src-tauri/binaries/
+# Tauri build output (ACL schemas).
+src-tauri/gen/
 
 # Frontend / Tauri static export
 frontend/out
