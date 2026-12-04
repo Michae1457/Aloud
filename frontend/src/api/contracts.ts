@@ -139,6 +139,34 @@ export type ListenYearsDto = {
   recordingStartedOn?: string | null;
 };
 
+export type ListenMonthsDto = {
+  year: number;
+  months: Array<{ month: number; hasRecords: boolean }>;
+};
+
+export type ListenStatsDto = {
+  workId?: string | null;
+  fileId?: string | null;
+  listenCount: number;
+  lastHeardAt?: string | null;
+};
+
+/** Payload for POST /v1/listen/events/scrobble (official shell / file engine callback). */
+export type ListenScrobbleEvent = {
+  title?: string;
+  artist?: string;
+  officialId?: string;
+  encryptedId?: string;
+  fileId?: string;
+  recordingId?: string;
+  workId?: string;
+  startedAt: string;
+  endedAt?: string;
+  heardMs?: number;
+  durationMs?: number;
+  engine?: 'official_shell' | 'file_engine';
+};
+
 export type ListenRelationshipDto = {
   workId: string;
   asOf?: string;

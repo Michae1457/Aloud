@@ -2,7 +2,11 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  NO_OFFICIAL_PLAYABLE,
+  NO_OFFICIAL_PLAYABLE_NEXT_STEP,
+} from '@/api';
 import type { DayHistory, ListeningRecord } from '@/types';
 import type { ListenRelationshipDto } from '@/api/client';
 import { Cover } from '@/components/ui/Cover';
@@ -19,7 +23,10 @@ export function TimeMachineView() {
   const today = new Date();
   const [years, setYears] = useState<number[]>([today.getFullYear()]);
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
-  const [selectedMonth] = useState(today.getMonth() + 1);
+  const [selectedMonth, setSelectedMonth] = useState(today.getMonth() + 1);
+  const [months, setMonths] = useState<
+    Array<{ month: number; hasRecords: boolean }>
+  >([]);
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayHistory | null>(null);
@@ -44,6 +51,25 @@ export function TimeMachineView() {
   }, [selectedYear]);
 
   useEffect(() => {
+    const loadMonths = async () => {
+      try {
+        const api = getApiClient();
+        const list = await api.timeMachine.getMonths(selectedYear);
+        setMonths(list);
+        const withRecords = list.filter((m) => m.hasRecords).map((m) => m.month);
+        if (withRecords.length && !withRecords.includes(selectedMonth)) {
+          setSelectedMonth(withRecords[withRecords.length - 1]);
+        }
+      } catch {
+        setMonths([]);
+      }
+    };
+    void loadMonths();
+    // selectedMonth intentionally omitted — only re-pick when year/months change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedYear]);
+
+  useEffect(() => {
     const loadHistory = async () => {
       setLoading(true);
       setModuleHint(null);
@@ -57,6 +83,7 @@ export function TimeMachineView() {
           );
           return;
         }
+        // Exact Nolan path: GET /v1/listen/time-machine/days?year=&month=
         const data = await api.timeMachine.getHistory(selectedYear, selectedMonth);
         setHistory(data);
       } catch {
@@ -107,34 +134,57 @@ export function TimeMachineView() {
         </p>
       </header>
 
-      <div className="flex-shrink-0 px-6 pb-4 flex items-center gap-4">
-        <div className="flex items-center gap-2">
-          {years.map((year) => (
-            <button
-              key={year}
-              onClick={() => setSelectedYear(year)}
-              className={clsx(
-                'px-3 py-1 rounded text-sm transition-colors',
-                selectedYear === year
-                  ? 'bg-accent-muted text-accent font-medium'
-                  : 'text-text-secondary hover:text-text-primary'
-              )}
-            >
-              {year}
-            </button>
-          ))}
+      <div className="flex-shrink-0 px-6 pb-4 flex flex-col gap-3">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-2">
+            {years.map((year) => (
+              <button
+                key={year}
+                onClick={() => setSelectedYear(year)}
+                className={clsx(
+                  'px-3 py-1 rounded text-sm transition-colors',
+                  selectedYear === year
+                    ? 'bg-accent-muted text-accent font-medium'
+                    : 'text-text-secondary hover:text-text-primary'
+                )}
+              >
+                {year}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 text-sm">
+            <span className="inline-flex items-center gap-1 text-accent">
+              <span className="w-2 h-2 rounded-full bg-accent" />
+              官方记录
+            </span>
+            <span className="mx-2 text-text-muted">·</span>
+            <span className="inline-flex items-center gap-1 text-text-secondary">
+              <span className="w-2 h-2 rounded-full bg-text-tertiary" />
+              本应用记下的
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-1 text-sm">
-          <span className="inline-flex items-center gap-1 text-accent">
-            <span className="w-2 h-2 rounded-full bg-accent" />
-            官方记录
-          </span>
-          <span className="mx-2 text-text-muted">·</span>
-          <span className="inline-flex items-center gap-1 text-text-secondary">
-            <span className="w-2 h-2 rounded-full bg-text-tertiary" />
-            本应用记下的
-          </span>
-        </div>
+        {months.length > 0 && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {months.map(({ month, hasRecords }) => (
+              <button
+                key={month}
+                type="button"
+                onClick={() => setSelectedMonth(month)}
+                className={clsx(
+                  'px-2.5 py-1 rounded text-xs transition-colors',
+                  selectedMonth === month
+                    ? 'bg-accent-muted text-accent font-medium'
+                    : hasRecords
+                      ? 'text-text-secondary hover:text-text-primary'
+                      : 'text-text-muted/60'
+                )}
+              >
+                {formatMonthChinese(month)}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-auto px-6 pb-6">
@@ -288,8 +338,7 @@ function RecordRow({ record }: { record: ListeningRecord }) {
   );
 }
 
-const PLAY_TASTE_LOCKED =
-  '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。';
+const PLAY_TASTE_LOCKED = NO_OFFICIAL_PLAYABLE_NEXT_STEP;
 
 function DayDetailView({
   day,
@@ -347,15 +396,16 @@ function DayDetailView({
     setTasteOverride({ locked: false, message: null });
     try {
       const api = getApiClient();
+      // Exact Nolan: POST .../play-taste → 409 NO_OFFICIAL_PLAYABLE on-canvas (no modal).
       const result = await api.timeMachine.playTaste(day.date);
       if (!result.canPlay) {
-        const reason = result.reason?.trim();
-        const useReason =
-          reason &&
-          (reason === PLAY_TASTE_LOCKED || reason.includes('干净壳'));
         setTasteOverride({
           locked: true,
-          message: useReason ? reason : PLAY_TASTE_LOCKED,
+          message:
+            result.code === NO_OFFICIAL_PLAYABLE ||
+            result.reason?.includes('干净壳')
+              ? result.reason || PLAY_TASTE_LOCKED
+              : result.reason || PLAY_TASTE_LOCKED,
         });
       } else {
         setTasteOverride({ locked: false, message: null });

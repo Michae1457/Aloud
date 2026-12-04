@@ -34,12 +34,28 @@ export function TeachStructureOverlay() {
       setPartnerHint(null);
       try {
         const api = getApiClient();
+        const fileId = teachTrack.filePath || teachTrack.id;
         const [structureData, partnersData] = await Promise.all([
           api.structure.getStructure(teachTrack.id || 'stream'),
-          api.structure.getPartners(teachTrack.filePath || teachTrack.id),
+          api.structure.getPartners(fileId),
         ]);
+        // Nolan stats (optional enrichment): GET /v1/listen/stats?fileId=
+        let listenCount: number | null = null;
+        try {
+          const stats = await api.parallelLives.getStats({ fileId });
+          listenCount = stats.listenCount;
+        } catch {
+          listenCount = null;
+        }
         setStructure(structureData);
-        setPartners(partnersData);
+        setPartners(
+          listenCount && listenCount > 0
+            ? partnersData.map((p) => ({
+                ...p,
+                matchReason: `${p.matchReason} · 有效收听 ${listenCount}`,
+              }))
+            : partnersData
+        );
         if (partnersData.length === 0) {
           setPartnerHint(
             '合拍搭档来自文件库与练习引擎。有本地文件并启动 file-engine 后会在这里出现。'

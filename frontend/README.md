@@ -46,10 +46,13 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Official-shell events: **root** `WS /ws` (not Wesley’s `/v1/ws` — different socket)
 - Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`
 
-### Nolan (`aloud-listen`) — `/v1/listen` only
-- `/v1/listen/time-machine/*`, `play-taste`, relationship
-- `/v1/listen/parallel-lives`, recordings, link-file
-- Frontend does **not** hard-wire official search for Parallel Lives. Missing listen fields stay typed gaps with on-canvas empty states.
+### Nolan (`aloud-listen`) — exact `/v1/listen` routes only
+- Time Machine: `years` / `months` / `days` / `days/{date}` / `works/{workId}/relationship`
+- Play-taste: `POST .../days/{date}/play-taste` → 409 `NO_OFFICIAL_PLAYABLE` on-canvas (no modal)
+- Parallel Lives: `GET /v1/listen/parallel-lives?recordingId=` or `?workId=` (+ optional `layer` / `deckA` / `deckB`)
+- Stats: `GET /v1/listen/stats?workId=` or `?fileId=`
+- Scrobble: `POST /v1/listen/events/scrobble` (failure must not interrupt playback)
+- **Not hard-wired**: `POST /v1/listen/official-import` — typed gap until catalog confirmation
 
 ### Wesley (`aloud-file-engine`) — exact paths
 - Sessions: `/v1/practice/sessions` (+ `current`, `preserve`, `resume`)

@@ -19,6 +19,10 @@ import {
   ApiRequestError,
   CATALOG_SEARCH_NEXT_STEP,
   CATALOG_SEARCH_PENDING,
+  NO_OFFICIAL_PLAYABLE,
+  NO_OFFICIAL_PLAYABLE_NEXT_STEP,
+  OFFICIAL_IMPORT_NEXT_STEP,
+  OFFICIAL_IMPORT_PENDING,
   OFFICIAL_SEEK_NEXT_STEP,
   OFFICIAL_SEEK_PENDING,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
@@ -63,9 +67,12 @@ import type {
   FilePartnerDto,
   ListenDayDetailDto,
   ListenMonthDaysDto,
+  ListenMonthsDto,
   ListenPlayTasteDto,
   ListenRecordingDto,
   ListenRelationshipDto,
+  ListenScrobbleEvent,
+  ListenStatsDto,
   ListenYearsDto,
   OfficialPlayerStateDto,
   OfficialTrackDto,
@@ -85,6 +92,7 @@ export interface AloudApiClient {
   playback: PlaybackLayerApi;
   timeMachine: TimeMachineApi;
   parallelLives: ParallelLivesApi;
+  listen: ListenLedgerApi;
   fileEngine: FileEngineApi;
   structure: StructureApi;
   readiness: ReadinessApi;
@@ -140,28 +148,68 @@ export interface PlaybackLayerApi {
 }
 
 export interface TimeMachineApi {
+  /** GET /v1/listen/time-machine/years */
   getYears(): Promise<number[]>;
+  /** GET /v1/listen/time-machine/months?year= */
+  getMonths(
+    year: number
+  ): Promise<Array<{ month: number; hasRecords: boolean }>>;
+  /** GET /v1/listen/time-machine/days?year=&month= */
   getHistory(year: number, month: number): Promise<DayHistory[]>;
+  /** GET /v1/listen/time-machine/days/{date} */
   getDayDetail(date: string): Promise<DayHistory>;
+  /**
+   * POST /v1/listen/time-machine/days/{date}/play-taste
+   * 409 NO_OFFICIAL_PLAYABLE → canPlay false + on-canvas next-step (no modal).
+   */
   playTaste(date: string): Promise<{
     queue: QueueItem[];
     canPlay: boolean;
     reason?: string;
+    code?: string;
   }>;
+  /** GET /v1/listen/time-machine/works/{workId}/relationship */
   getRelationship(
     workId: string,
     asOf?: string
   ): Promise<ListenRelationshipDto | null>;
 }
 
+export type ParallelLivesQuery = {
+  recordingId?: string;
+  workId?: string;
+};
+
 export interface ParallelLivesApi {
+  /**
+   * GET /v1/listen/parallel-lives?recordingId= or ?workId=
+   * Optional layer, deckA, deckB. No official-import / catalog search.
+   */
   getVersions(
-    recordingId: string,
+    query: string | ParallelLivesQuery,
     opts?: { layer?: 'official' | 'file'; deckA?: string; deckB?: string }
   ): Promise<TrackVersion[]>;
   switchToVersion(versionId: string): Promise<void>;
   previewVersion(versionId: string): Promise<void>;
   loadVersionToDeck(versionId: string, deck: 'A' | 'B'): Promise<void>;
+  /** GET /v1/listen/stats?workId= or ?fileId= */
+  getStats(query: {
+    workId?: string;
+    fileId?: string;
+  }): Promise<ListenStatsDto>;
+}
+
+/** Nolan ledger helpers: scrobble + typed gap for official-import. */
+export interface ListenLedgerApi {
+  /** POST /v1/listen/events/scrobble — failure must not interrupt playback. */
+  scrobble(
+    events: ListenScrobbleEvent | ListenScrobbleEvent[]
+  ): Promise<void>;
+  /**
+   * Do NOT call POST /v1/listen/official-import (catalog confirmation pending).
+   * Typed gap — throws OFFICIAL_IMPORT_PENDING.
+   */
+  officialImport(_payload?: unknown): Promise<void>;
 }
 
 export interface FileEngineApi {
@@ -682,6 +730,24 @@ export async function createApiClient(
         return [new Date().getFullYear()];
       }
     },
+    async getMonths(year) {
+      try {
+        const dto = await moduleGet<ListenMonthsDto>(
+          listen,
+          `/v1/listen/time-machine/months?year=${year}`,
+          'listen'
+        );
+        return dto.months || [];
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+          return Array.from({ length: 12 }, (_, i) => ({
+            month: i + 1,
+            hasRecords: false,
+          }));
+        }
+        throw error;
+      }
+    },
     async getHistory(year, month) {
       try {
         const dto = await moduleGet<ListenMonthDaysDto>(
@@ -717,8 +783,8 @@ export async function createApiClient(
           return {
             queue: [],
             canPlay: false,
-            reason:
-              '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
+            code: NO_OFFICIAL_PLAYABLE,
+            reason: NO_OFFICIAL_PLAYABLE_NEXT_STEP,
           };
         }
 
@@ -737,22 +803,29 @@ export async function createApiClient(
             playable: true,
           };
           trackCache.set(encryptedId, track);
-          await corePost(core, '/v1/official-player/queue/add', track);
+          await officialPlayerPost(
+            'queue_add',
+            track as unknown as Record<string, unknown>
+          );
         }
         const first = dto.queue.find((q) => q.encryptedId)?.encryptedId;
         if (first) {
-          await corePost(core, '/v1/official-player/play', { trackId: first });
+          await officialPlayerPost('play', { trackId: first });
         }
         const built = await queue.getQueue();
         return { queue: built, canPlay: true };
       } catch (error) {
         if (error instanceof ApiRequestError) {
-          if (error.code === 'NO_OFFICIAL_PLAYABLE' || error.status === 409) {
+          if (
+            error.code === NO_OFFICIAL_PLAYABLE ||
+            error.code === 'NO_OFFICIAL_PLAYABLE' ||
+            error.status === 409
+          ) {
             return {
               queue: [],
               canPlay: false,
-              reason:
-                '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
+              code: NO_OFFICIAL_PLAYABLE,
+              reason: NO_OFFICIAL_PLAYABLE_NEXT_STEP,
             };
           }
           if (error.code === 'UNREACHABLE') {
@@ -780,13 +853,17 @@ export async function createApiClient(
     },
   };
 
-  // Nolan: Time Machine / Parallel Lives — /v1/listen only.
-  // Never hard-wire official catalog search here; missing fields stay typed gaps.
+  // Nolan: Time Machine / Parallel Lives — exact /v1/listen routes only.
+  // Never hard-wire official-import or catalog search; missing fields stay typed gaps.
   const parallelLives: ParallelLivesApi = {
-    async getVersions(recordingId, opts) {
+    async getVersions(query, opts) {
       try {
         const params = new URLSearchParams();
-        params.set('recordingId', recordingId);
+        const q: ParallelLivesQuery =
+          typeof query === 'string' ? { recordingId: query } : query;
+        if (q.recordingId) params.set('recordingId', q.recordingId);
+        if (q.workId) params.set('workId', q.workId);
+        if (!q.recordingId && !q.workId) return [];
         if (opts?.layer) params.set('layer', opts.layer);
         if (opts?.deckA) params.set('deckA', opts.deckA);
         if (opts?.deckB) params.set('deckB', opts.deckB);
@@ -815,7 +892,7 @@ export async function createApiClient(
             '对照里还没有可在干净壳播放的官方 ID。等 listen 账本补齐后再切换，不走非官方检索。',
         });
       }
-      await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
+      await officialPlayerPost('play', { trackId: encryptedId });
     },
     async previewVersion(versionId) {
       const encryptedId = await resolveEncryptedId(versionId);
@@ -828,7 +905,7 @@ export async function createApiClient(
       }
       // Wesley handoff path, then Hayden official shell play.
       await playback.handoffToOfficial(encryptedId);
-      await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
+      await officialPlayerPost('play', { trackId: encryptedId });
     },
     async loadVersionToDeck(versionId, deck) {
       let fileId: string | null = null;
@@ -849,6 +926,39 @@ export async function createApiClient(
         });
       }
       await fileEngine.loadToDeck(deck, fileId, false);
+    },
+    async getStats(query) {
+      const params = new URLSearchParams();
+      if (query.workId) params.set('workId', query.workId);
+      if (query.fileId) params.set('fileId', query.fileId);
+      if (!query.workId && !query.fileId) {
+        return { workId: null, fileId: null, listenCount: 0, lastHeardAt: null };
+      }
+      return moduleGet<ListenStatsDto>(
+        listen,
+        `/v1/listen/stats?${params.toString()}`,
+        'listen'
+      );
+    },
+  };
+
+  const listenLedger: ListenLedgerApi = {
+    async scrobble(events) {
+      // Nolan: scrobble failures must not interrupt playback.
+      try {
+        await modulePost(listen, '/v1/listen/events/scrobble', 'listen', events);
+      } catch {
+        // swallow
+      }
+    },
+    async officialImport(_payload) {
+      void _payload;
+      // Nolan: do not hard-wire POST /v1/listen/official-import.
+      throw new ApiRequestError(501, {
+        code: OFFICIAL_IMPORT_PENDING,
+        message: OFFICIAL_IMPORT_NEXT_STEP,
+        recoveryAction: 'wait-catalog-confirm',
+      });
     },
   };
 
@@ -1212,6 +1322,7 @@ export async function createApiClient(
     playback,
     timeMachine,
     parallelLives,
+    listen: listenLedger,
     fileEngine,
     structure,
     readiness,

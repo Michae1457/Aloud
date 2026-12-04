@@ -16,6 +16,16 @@ export const CATALOG_SEARCH_PENDING = 'CATALOG_SEARCH_PENDING';
 export const CATALOG_SEARCH_NEXT_STEP =
   '官方曲库搜索仍待控制台核对，前端不硬接 /v1/catalog/search。本地文件库仍可从 After Hours 添加。';
 
+/** Nolan: official-import waits on catalog confirmation — typed gap, do not call. */
+export const OFFICIAL_IMPORT_PENDING = 'OFFICIAL_IMPORT_PENDING';
+export const OFFICIAL_IMPORT_NEXT_STEP =
+  '官方听歌记录导入仍待目录确认。前端不硬接 POST /v1/listen/official-import；本机账本与 Time Machine 仍可用。';
+
+/** Nolan play-taste: no track that can enter the official shell. */
+export const NO_OFFICIAL_PLAYABLE = 'NO_OFFICIAL_PLAYABLE';
+export const NO_OFFICIAL_PLAYABLE_NEXT_STEP =
+  '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。';
+
 export class ApiRequestError extends Error {
   code: string;
   status: number;

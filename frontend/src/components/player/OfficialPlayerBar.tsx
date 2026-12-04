@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
 import { getApiClient } from '@/api';
+import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -16,6 +17,12 @@ function formatTime(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+type ScrobbleSession = {
+  track: Track;
+  startedAt: string;
+  startedPos: number;
+};
+
 export function OfficialPlayerBar() {
   const state = usePlaybackStore((s) => s.state);
   const setState = usePlaybackStore((s) => s.setState);
@@ -26,6 +33,7 @@ export function OfficialPlayerBar() {
   const engineSwitchHint = useAppStore((s) => s.engineSwitchHint);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
+  const scrobbleRef = useRef<ScrobbleSession | null>(null);
 
   const hasAfterHoursSession = Boolean(deckA.track || deckB.track);
 
@@ -34,6 +42,47 @@ export function OfficialPlayerBar() {
     const unsubscribe = api.player.subscribeState(setState);
     return unsubscribe;
   }, [setState]);
+
+  // Nolan: POST /v1/listen/events/scrobble from official shell; failure must not interrupt.
+  useEffect(() => {
+    const position = usePlaybackStore.getState().state.position;
+    const flush = (endedPos: number) => {
+      const session = scrobbleRef.current;
+      if (!session) return;
+      scrobbleRef.current = null;
+      const heardMs = Math.max(
+        0,
+        Math.round((endedPos - session.startedPos) * 1000)
+      );
+      if (heardMs < 1000) return;
+      void getApiClient().listen.scrobble({
+        title: session.track.title,
+        artist: session.track.artist,
+        officialId: session.track.sourceId,
+        encryptedId: session.track.id,
+        startedAt: session.startedAt,
+        endedAt: new Date().toISOString(),
+        heardMs,
+        durationMs: Math.round(session.track.duration * 1000),
+        engine: 'official_shell',
+      });
+    };
+
+    const track = state.currentTrack;
+    const prev = scrobbleRef.current;
+    if (state.isPlaying && track) {
+      if (!prev || prev.track.id !== track.id) {
+        if (prev) flush(position);
+        scrobbleRef.current = {
+          track,
+          startedAt: new Date().toISOString(),
+          startedPos: position,
+        };
+      }
+    } else if (prev) {
+      flush(position);
+    }
+  }, [state.isPlaying, state.currentTrack]);
 
   const handlePlayPause = async () => {
     const api = getApiClient();

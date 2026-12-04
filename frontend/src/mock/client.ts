@@ -8,6 +8,11 @@ import type {
   Track,
 } from '@/types';
 import {
+  ApiRequestError,
+  OFFICIAL_IMPORT_NEXT_STEP,
+  OFFICIAL_IMPORT_PENDING,
+} from '@/api/http';
+import {
   MOCK_TRACKS,
   MOCK_TRACK_VERSIONS,
   MOCK_STRUCTURE,
@@ -358,6 +363,11 @@ export function createMockApiClient(): AloudApiClient {
     },
     timeMachine: {
       getYears: async () => [2026, 2025, 2024],
+      getMonths: async () =>
+        Array.from({ length: 12 }, (_, i) => ({
+          month: i + 1,
+          hasRecords: i >= 8,
+        })),
       getHistory: async (year, month) => {
         await delay(100);
         return createMockMonthHistory(year, month);
@@ -374,7 +384,8 @@ export function createMockApiClient(): AloudApiClient {
           return {
             queue: [],
             canPlay: false,
-            reason: '这天没有官方播放记录，无法按口味播放。',
+            code: 'NO_OFFICIAL_PLAYABLE',
+            reason: '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
           };
         }
         const queue: QueueItem[] = officialTracks.map((r, i) => ({
@@ -387,9 +398,15 @@ export function createMockApiClient(): AloudApiClient {
       getRelationship: async () => null,
     },
     parallelLives: {
-      getVersions: async (trackId) => {
+      getVersions: async (query) => {
         await delay();
-        return MOCK_TRACK_VERSIONS.filter(v => v.trackId === trackId);
+        const id =
+          typeof query === 'string'
+            ? query
+            : query.recordingId || query.workId || '';
+        return MOCK_TRACK_VERSIONS.filter(
+          (v) => v.trackId === id || v.id === id
+        );
       },
       switchToVersion: async () => {
         await delay(100);
@@ -399,6 +416,23 @@ export function createMockApiClient(): AloudApiClient {
       },
       loadVersionToDeck: async () => {
         await delay(100);
+      },
+      getStats: async (query) => ({
+        workId: query.workId || null,
+        fileId: query.fileId || null,
+        listenCount: 0,
+        lastHeardAt: null,
+      }),
+    },
+    listen: {
+      scrobble: async () => {
+        await delay();
+      },
+      officialImport: async () => {
+        throw new ApiRequestError(501, {
+          code: OFFICIAL_IMPORT_PENDING,
+          message: OFFICIAL_IMPORT_NEXT_STEP,
+        });
       },
     },
     fileEngine: {

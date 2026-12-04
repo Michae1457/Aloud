@@ -47,7 +47,22 @@ export function ParallelLivesPanel() {
           );
           return;
         }
-        const data = await api.parallelLives.getVersions(parallelLivesTrackId, {
+        // Exact Nolan: GET /v1/listen/parallel-lives?recordingId= or ?workId=
+        // Optional layer / deckA / deckB. Never official-import or catalog search.
+        const query: { recordingId?: string; workId?: string } = {
+          recordingId: parallelLivesTrackId,
+        };
+        if (activeEngine === 'file' && parallelLivesTrackId) {
+          try {
+            const stats = await api.parallelLives.getStats({
+              fileId: parallelLivesTrackId,
+            });
+            if (stats.workId) query.workId = stats.workId;
+          } catch {
+            // stats optional — still query by recordingId
+          }
+        }
+        const data = await api.parallelLives.getVersions(query, {
           layer: activeEngine,
           deckA: deckA.track?.filePath || deckA.track?.id,
           deckB: deckB.track?.filePath || deckB.track?.id,
@@ -55,7 +70,7 @@ export function ParallelLivesPanel() {
         setVersions(data);
         if (data.length === 0) {
           setHint(
-            '暂无其他版本。listen 未返回条目时不补非官方检索；缺字段保持空态。'
+            '暂无其他版本。listen 未返回条目时不补非官方检索，也不调用 official-import；缺字段保持空态。'
           );
         }
       } catch {
