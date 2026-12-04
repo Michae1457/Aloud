@@ -279,6 +279,7 @@ mod tests {
             cover_url: None,
             playable: true,
             unavailable_reason: None,
+            aliases: None,
         }
     }
 

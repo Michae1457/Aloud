@@ -40,18 +40,38 @@ impl<T> ApiResponse<T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmptyResponse {}
 
-/// Catalog search request.
+/// Catalog search request (`GET /v1/catalog/search?q=`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSearchRequest {
-    /// Search query.
-    pub query: String,
+    /// Search query (design: required `q`).
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Backward-compatible alias for `q`.
+    #[serde(default)]
+    pub query: Option<String>,
     /// Maximum results (default 20, max 100).
     #[serde(default = "default_search_limit")]
     pub limit: u32,
     /// Offset for pagination.
     #[serde(default)]
     pub offset: u32,
+}
+
+impl CatalogSearchRequest {
+    /// Resolved non-empty query text (`q` preferred, then `query`).
+    pub fn query_text(&self) -> Option<&str> {
+        self.q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.query
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
 }
 
 fn default_search_limit() -> u32 {
@@ -70,6 +90,71 @@ pub struct CatalogSearchResponse {
     pub offset: u32,
     /// Whether there are more results.
     pub has_more: bool,
+}
+
+/// How a playlist is associated with the logged-in user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OfficialPlaylistKind {
+    /// User-created playlist (`ncm-cli playlist created`).
+    Created,
+    /// User-collected / subscribed playlist (`ncm-cli playlist collected`).
+    Collected,
+}
+
+/// Official playlist summary (clean-shell catalog; not a local file import).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialPlaylist {
+    /// Playlist id as returned by ncm-cli (encrypted and/or numeric string).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Created vs collected.
+    pub kind: OfficialPlaylistKind,
+    /// Track count when provided by CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u32>,
+    /// Cover art URL when provided (never a stream URL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    /// Creator / owner display name when provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+}
+
+/// `GET /v1/catalog/playlists` — user created + collected playlists.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistListResponse {
+    pub playlists: Vec<OfficialPlaylist>,
+}
+
+/// `GET /v1/catalog/playlists/:id` — playlist tracks (playability marked).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistTracksResponse {
+    pub playlist_id: String,
+    pub tracks: Vec<super::OfficialTrack>,
+}
+
+/// `GET /v1/catalog/daily-recommend` — official daily recommend tracks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyRecommendResponse {
+    pub tracks: Vec<super::OfficialTrack>,
+}
+
+/// `GET /v1/catalog/tracks/:officialId/lyrics` — official lyrics for a track.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLyricsResponse {
+    pub track_id: String,
+    /// LRC / plain lyrics text from official CLI (may be empty string when none).
+    pub lyrics: String,
+    /// Translated lyrics when the CLI provides them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated_lyrics: Option<String>,
 }
 
 /// Get track by ID request.

@@ -55,7 +55,7 @@ The frontend HTTP client (when `NEXT_PUBLIC_USE_MOCK=false`) maps Quiet Room con
 4. **The two playback layers never stack on the same output.** Hand-off goes through `/v1/playback/hand-off/*`. Streaming never enters the file engine.
 5. **Credentials stay in the OS keychain.** AppID, PrivateKey, and user tokens are never committed, logged, sent to the UI, or stored as plaintext in SQLite. This repo must not contain `.env` files or secrets.
 
-Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. QR login and official play controls are wired through ncm-cli once credentials and login are present; catalog search / seek / official-import stay unconnected.
+Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. QR login, official play controls, catalog search/playlists/daily-recommend/lyrics, queue, previous/next, and seek (`ncm-cli seek`) are wired through ncm-cli once credentials and login are present. Official-import stays unconnected.
 
 ## Requirements
 
@@ -105,9 +105,9 @@ All of these are under `/v1`.
 |------|-----------|
 | Auth | `GET /auth/status`, `POST /auth/login/start`, `GET /auth/login/wait`, `POST /auth/logout` |
 | Library | `POST /library/import-files`, `POST /library/import-folder`, `GET /library/assets`, `GET/DELETE /library/assets/:id`, `GET /library/matches`, `POST /library/matches/resolve`, `POST /library/resolve` |
-| Official player | `POST /official-player/play`, `pause`, `resume`, `stop`, `seek`, `volume`; `GET /official-player/state`, `GET /official-player/queue` |
+| Official player | `POST /official-player/play`, `pause`, `resume`, `stop`, `seek`, `next`, `previous`, `volume`; `GET|POST|DELETE /official-player/queue` (+ `/queue/add`, `/queue/clear`); `GET /official-player/state` |
 | Layer / hand-off | `GET /playback/layer`, `POST /playback/hand-off/to-file`, `POST /playback/hand-off/to-official` |
-| Catalog | `GET /catalog/search`, `GET /catalog/track/:id` |
+| Catalog | `GET /catalog/search?q=`, `GET /catalog/tracks/:officialId` (+ `/lyrics`), `GET /catalog/playlists`, `GET /catalog/playlists/:id`, `GET /catalog/daily-recommend` |
 
 WebSocket events include `official-player.state`, `playback.layer`, `playback.engineSwitching`, `auth.status`, `quota.status`, `library.importProgress`, and `library.changed`.
 

@@ -60,8 +60,8 @@ export async function invokeHandoffToOfficial(body: {
 
 /**
  * Official Quiet Room player via Hayden IPC.
- * Confirmed live actions: play / pause / resume / stop / volume / state / queue.
- * Do not call seek through this bridge from the live UI path (typed gap).
+ * Confirmed live actions: play / pause / resume / stop / seek / volume / next /
+ * previous / state / queue (+ add/clear/replace/remove).
  */
 export async function invokeOfficialPlayer(
   action: string,

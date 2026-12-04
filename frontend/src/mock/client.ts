@@ -321,9 +321,14 @@ export function createMockApiClient(): AloudApiClient {
         mockState.updatePlayback({ isPlaying: false, position: 0 });
       },
       seek: async (position) => {
-        // Live path leaves seek as a typed gap; mock keeps local scrub for UI polish only.
         await delay();
         mockState.updatePlayback({ position });
+      },
+      next: async () => {
+        await delay();
+      },
+      previous: async () => {
+        await delay();
       },
       setVolume: async (volume) => {
         await delay();
@@ -375,6 +380,21 @@ export function createMockApiClient(): AloudApiClient {
           .filter(Boolean) as QueueItem[];
         mockState.updateQueue(reordered);
       },
+      replaceQueue: async (trackIds) => {
+        await delay();
+        const items: QueueItem[] = trackIds
+          .map((id, index) => {
+            const track = MOCK_TRACKS.find((t) => t.id === id);
+            if (!track) return null;
+            return {
+              id: `queue-${index}-${Date.now()}`,
+              track,
+              addedAt: Date.now(),
+            } as QueueItem;
+          })
+          .filter(Boolean) as QueueItem[];
+        mockState.updateQueue(items);
+      },
       subscribeQueue: (callback) => mockState.subscribeQueue(callback),
     },
     search: {
@@ -388,6 +408,57 @@ export function createMockApiClient(): AloudApiClient {
           tracks: filtered.slice(0, limit),
           hasMore: filtered.length > limit,
           total: filtered.length,
+        };
+      },
+      listPlaylists: async () => {
+        await delay();
+        return {
+          playlists: [
+            {
+              id: 'mock-created-1',
+              name: 'Mock Created Playlist',
+              kind: 'created' as const,
+              trackCount: MOCK_TRACKS.length,
+            },
+            {
+              id: 'mock-collected-1',
+              name: 'Mock Collected Playlist',
+              kind: 'collected' as const,
+              trackCount: 2,
+            },
+          ],
+        };
+      },
+      getPlaylistTracks: async (playlistId) => {
+        await delay();
+        return {
+          playlistId,
+          tracks: MOCK_TRACKS.slice(0, 3).map((t) => ({
+            id: { encryptedId: t.id.padEnd(32, '0').slice(0, 32), originalId: 1 },
+            title: t.title,
+            artist: t.artist,
+            durationMs: t.duration * 1000,
+            playable: true,
+          })),
+        };
+      },
+      dailyRecommend: async () => {
+        await delay();
+        return {
+          tracks: MOCK_TRACKS.slice(0, 5).map((t) => ({
+            id: { encryptedId: t.id.padEnd(32, '0').slice(0, 32), originalId: 1 },
+            title: t.title,
+            artist: t.artist,
+            durationMs: t.duration * 1000,
+            playable: true,
+          })),
+        };
+      },
+      getLyrics: async (officialId) => {
+        await delay();
+        return {
+          trackId: officialId,
+          lyrics: '[00:00.000] mock lyrics\n[00:05.000] for testing',
         };
       },
     },

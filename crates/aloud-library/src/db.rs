@@ -601,6 +601,7 @@ impl Database {
             cover_url: r.get("cover_url"),
             playable: r.get::<i64, _>("playable") != 0,
             unavailable_reason: r.get("unavailable_reason"),
+            aliases: None,
         }))
     }
 

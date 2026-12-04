@@ -17,16 +17,13 @@ import type { ApiBases } from './config';
 import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
 import {
   ApiRequestError,
-  CATALOG_SEARCH_NEXT_STEP,
-  CATALOG_SEARCH_PENDING,
   NO_OFFICIAL_PLAYABLE,
   NO_OFFICIAL_PLAYABLE_NEXT_STEP,
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
-  OFFICIAL_SEEK_NEXT_STEP,
-  OFFICIAL_SEEK_PENDING,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
+  coreDelete,
   coreGet,
   corePost,
   moduleGet,
@@ -48,6 +45,7 @@ import {
   emptyDeck,
   emptyMixer,
   emptyPlaybackState,
+  mapCatalogSearch,
   mapDayDetail,
   mapFileDeck,
   mapFileEngineState,
@@ -63,6 +61,8 @@ import {
 import type {
   AssetListDto,
   AuthStatusDto,
+  CatalogSearchResponseDto,
+  DailyRecommendResponseDto,
   FileEngineStateDto,
   FilePartnerDto,
   ListenDayDetailDto,
@@ -81,8 +81,11 @@ import type {
   OfficialTrackDto,
   ParallelLivesDto,
   PlaybackLayerStateDto,
+  PlaylistListResponseDto,
+  PlaylistTracksResponseDto,
   QueueStateDto,
   ResolvedSourceDto,
+  TrackLyricsResponseDto,
 } from './contracts';
 import { MultiplexWs } from './ws';
 
@@ -107,6 +110,8 @@ export interface PlayerApi {
   pause(): Promise<void>;
   stop(): Promise<void>;
   seek(position: number): Promise<void>;
+  next(): Promise<void>;
+  previous(): Promise<void>;
   setVolume(volume: number): Promise<void>;
   playTrack(trackId: string): Promise<void>;
   subscribeState(callback: (state: PlaybackState) => void): () => void;
@@ -118,11 +123,20 @@ export interface QueueApi {
   removeFromQueue(queueItemId: string): Promise<void>;
   clearQueue(): Promise<void>;
   reorderQueue(itemIds: string[]): Promise<void>;
+  replaceQueue(trackIds: string[]): Promise<void>;
   subscribeQueue(callback: (queue: QueueItem[]) => void): () => void;
 }
 
 export interface SearchApi {
   search(query: string, limit?: number): Promise<SearchResult>;
+  /** GET /v1/catalog/playlists — created + collected (auth required). */
+  listPlaylists(): Promise<PlaylistListResponseDto>;
+  /** GET /v1/catalog/playlists/:id */
+  getPlaylistTracks(playlistId: string): Promise<PlaylistTracksResponseDto>;
+  /** GET /v1/catalog/daily-recommend */
+  dailyRecommend(): Promise<DailyRecommendResponseDto>;
+  /** GET /v1/catalog/tracks/:officialId/lyrics */
+  getLyrics(officialId: string): Promise<TrackLyricsResponseDto>;
 }
 
 export interface LibraryApi {
@@ -436,7 +450,18 @@ export async function createApiClient(
   }
 
   async function officialPlayerPost(
-    action: 'play' | 'pause' | 'resume' | 'stop' | 'volume' | 'queue_add' | 'queue_clear',
+    action:
+      | 'play'
+      | 'pause'
+      | 'resume'
+      | 'stop'
+      | 'volume'
+      | 'seek'
+      | 'next'
+      | 'previous'
+      | 'queue_add'
+      | 'queue_clear'
+      | 'queue_replace',
     body?: Record<string, unknown>
   ): Promise<void> {
     if (isTauriShell()) {
@@ -452,7 +477,9 @@ export async function createApiClient(
         ? '/v1/official-player/queue/add'
         : action === 'queue_clear'
           ? '/v1/official-player/queue/clear'
-          : `/v1/official-player/${action}`;
+          : action === 'queue_replace'
+            ? '/v1/official-player/queue'
+            : `/v1/official-player/${action}`;
     await corePost(core, path, body ?? {});
   }
 
@@ -501,14 +528,20 @@ export async function createApiClient(
     async stop() {
       await officialPlayerPost('stop');
     },
-    async seek(_position) {
-      // Hayden: do not hard-wire /v1/official-player/seek (console check pending).
-      void _position;
-      throw new ApiRequestError(501, {
-        code: OFFICIAL_SEEK_PENDING,
-        message: OFFICIAL_SEEK_NEXT_STEP,
-        recoveryAction: 'wait-console-seek',
-      });
+    async seek(position) {
+      // Official `ncm-cli seek <seconds>` (listed in `ncm-cli commands`).
+      // UI may pass seconds; core expects positionMs.
+      const positionMs =
+        position > 0 && position < 10_000
+          ? Math.max(0, Math.floor(position * 1000))
+          : Math.max(0, Math.floor(position));
+      await officialPlayerPost('seek', { positionMs });
+    },
+    async next() {
+      await officialPlayerPost('next');
+    },
+    async previous() {
+      await officialPlayerPost('previous');
     },
     async setVolume(volume) {
       await officialPlayerPost('volume', { volume });
@@ -556,15 +589,49 @@ export async function createApiClient(
       trackCache.set(trackId, track);
       await officialPlayerPost('queue_add', track as unknown as Record<string, unknown>);
     },
-    async removeFromQueue() {
-      // Core surface has clear + add only; refresh by clearing is not item-scoped.
-      // Keep typed no-op with explicit limitation until core exposes item delete.
+    async removeFromQueue(queueItemId) {
+      if (isTauriShell()) {
+        try {
+          await invokeOfficialPlayer('queue_remove', { queueId: queueItemId });
+          return;
+        } catch {
+          // fall through to HTTP
+        }
+      }
+      await coreDelete(core, `/v1/official-player/queue/${encodeURIComponent(queueItemId)}`);
     },
     async clearQueue() {
       await officialPlayerPost('queue_clear');
     },
     async reorderQueue() {
       // Not on the current /v1 official-player surface.
+    },
+    async replaceQueue(trackIds: string[]) {
+      const tracks: OfficialTrackDto[] = [];
+      for (const id of trackIds) {
+        const track =
+          (await fetchOfficialTrack(id)) ||
+          lastPlayerState?.currentTrack ||
+          trackCache.get(id);
+        if (!track) {
+          throw new ApiRequestError(404, {
+            code: 'TRACK_NOT_FOUND',
+            message: '找不到这首曲目的官方元数据，无法替换队列',
+          });
+        }
+        if (track.playable === false) {
+          throw new ApiRequestError(409, {
+            code: 'PLAYBACK_TRACK_UNAVAILABLE',
+            message:
+              track.unavailableReason ||
+              'Track is not playable on the official catalog',
+          });
+        }
+        tracks.push(track);
+      }
+      await officialPlayerPost('queue_replace', {
+        tracks,
+      } as unknown as Record<string, unknown>);
     },
     subscribeQueue(callback) {
       let active = true;
@@ -588,15 +655,70 @@ export async function createApiClient(
   };
 
   const search: SearchApi = {
-    async search(_query, _limit = 20) {
-      // Hayden: do not hard-wire /v1/catalog/search (console check pending).
-      void _query;
-      void _limit;
-      throw new ApiRequestError(501, {
-        code: CATALOG_SEARCH_PENDING,
-        message: CATALOG_SEARCH_NEXT_STEP,
-        recoveryAction: 'wait-console-catalog',
+    async search(query, limit = 20) {
+      const q = query.trim();
+      if (!q) {
+        throw new ApiRequestError(400, {
+          code: 'CATALOG_NO_RESULTS',
+          message: 'Search query `q` is required',
+        });
+      }
+      const params = new URLSearchParams({
+        q,
+        limit: String(limit),
+        offset: '0',
       });
+      const dto = await coreGet<CatalogSearchResponseDto>(
+        core,
+        `/v1/catalog/search?${params.toString()}`
+      );
+      for (const track of dto.tracks) {
+        trackCache.set(track.id.encryptedId, track);
+      }
+      return mapCatalogSearch(dto);
+    },
+    async listPlaylists() {
+      return coreGet<PlaylistListResponseDto>(core, '/v1/catalog/playlists');
+    },
+    async getPlaylistTracks(playlistId) {
+      const id = playlistId.trim();
+      if (!id) {
+        throw new ApiRequestError(400, {
+          code: 'CATALOG_NO_RESULTS',
+          message: 'Playlist id is required',
+        });
+      }
+      const dto = await coreGet<PlaylistTracksResponseDto>(
+        core,
+        `/v1/catalog/playlists/${encodeURIComponent(id)}`
+      );
+      for (const track of dto.tracks) {
+        trackCache.set(track.id.encryptedId, track);
+      }
+      return dto;
+    },
+    async dailyRecommend() {
+      const dto = await coreGet<DailyRecommendResponseDto>(
+        core,
+        '/v1/catalog/daily-recommend'
+      );
+      for (const track of dto.tracks) {
+        trackCache.set(track.id.encryptedId, track);
+      }
+      return dto;
+    },
+    async getLyrics(officialId) {
+      const id = officialId.trim();
+      if (!id) {
+        throw new ApiRequestError(400, {
+          code: 'CATALOG_TRACK_NOT_FOUND',
+          message: 'Track id is required for lyrics',
+        });
+      }
+      return coreGet<TrackLyricsResponseDto>(
+        core,
+        `/v1/catalog/tracks/${encodeURIComponent(id)}/lyrics`
+      );
     },
   };
 

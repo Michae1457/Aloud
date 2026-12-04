@@ -10,7 +10,11 @@
 //! - No orpheus / NeteaseMusic.app GUI.
 //! - Do not invent mpv wrapper scripts; do not embed mpv in the Aloud window.
 
-use aloud_types::{AuthError, PlaybackError, UserInfo};
+use aloud_types::{
+    AuthError, OfficialPlaylist, OfficialPlaylistKind, OfficialTrack, PlaybackError, TrackId,
+    TrackLyricsResponse, UserInfo,
+};
+use crate::playability::evaluate_playability;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -293,6 +297,331 @@ impl NcmCli {
         let level = level.min(100).to_string();
         self.control_ok(&["volume", &level, "--output", "json"])
             .await
+    }
+
+    /// Official next track (`ncm-cli next`).
+    pub async fn next(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["next", "--output", "json"]).await
+    }
+
+    /// Official previous track (`ncm-cli prev`).
+    pub async fn prev(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["prev", "--output", "json"]).await
+    }
+
+    /// Official seek (`ncm-cli seek <seconds>`). Present in `ncm-cli commands`.
+    pub async fn seek_seconds(&self, seconds: f64) -> Result<(), PlaybackError> {
+        let secs = if seconds.is_finite() && seconds >= 0.0 {
+            format!("{:.3}", seconds)
+        } else {
+            return Err(PlaybackError::ServiceUnavailable(
+                "Invalid seek position".into(),
+            ));
+        };
+        self.control_ok(&["seek", &secs, "--output", "json"]).await
+    }
+
+    /// Append a song to the official ncm-cli queue.
+    pub async fn queue_add_song(
+        &self,
+        encrypted_id: &str,
+        original_id: i64,
+    ) -> Result<(), PlaybackError> {
+        let original = original_id.to_string();
+        self.control_ok(&[
+            "queue",
+            "add",
+            "--encrypted-id",
+            encrypted_id,
+            "--original-id",
+            &original,
+            "--output",
+            "json",
+        ])
+        .await
+    }
+
+    /// Clear the official ncm-cli queue (`ncm-cli queue clear`).
+    pub async fn queue_clear(&self) -> Result<(), PlaybackError> {
+        self.control_ok(&["queue", "clear", "--output", "json"])
+            .await
+    }
+
+    /// Official catalog search: `ncm-cli search song --keyword … --userInput …`.
+    ///
+    /// Requires a logged-in ncm-cli session (dynamic command tree). Returns parsed
+    /// tracks with playability already evaluated from official fields.
+    pub async fn search_songs(
+        &self,
+        keyword: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<OfficialTrack>, u32), PlaybackError> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return Err(PlaybackError::ServiceUnavailable(
+                "Search query is required".into(),
+            ));
+        }
+
+        // Intent summary for ncm-cli (no secrets). Keep short.
+        let user_input = format!("搜索歌曲 {}", truncate_chars(keyword, 40));
+        let limit_s = limit.clamp(1, 100).to_string();
+        let offset_s = offset.to_string();
+
+        // Prefer documented flags; some builds also accept --limit/--offset.
+        let (status, stdout, stderr) = self
+            .run(
+                &[
+                    "search",
+                    "song",
+                    "--keyword",
+                    keyword,
+                    "--userInput",
+                    &user_input,
+                    "--output",
+                    "json",
+                    "--limit",
+                    &limit_s,
+                    "--offset",
+                    &offset_s,
+                ],
+                StdDuration::from_secs(45),
+            )
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?;
+
+        // Retry without limit/offset if the build rejects unknown options.
+        let (status, stdout, stderr) = if status != 0
+            && stderr
+                .as_deref()
+                .or(stdout.as_deref())
+                .is_some_and(|m| {
+                    let l = m.to_lowercase();
+                    l.contains("unknown option") || l.contains("unknown command")
+                })
+        {
+            // If the whole `search` command is missing, surface clearly.
+            if stderr
+                .as_deref()
+                .or(stdout.as_deref())
+                .is_some_and(|m| m.to_lowercase().contains("unknown command"))
+            {
+                return Err(PlaybackError::ServiceUnavailable(
+                    "ncm-cli search is unavailable (login and use @music163/ncm-cli with search enabled)"
+                        .into(),
+                ));
+            }
+            self.run(
+                &[
+                    "search",
+                    "song",
+                    "--keyword",
+                    keyword,
+                    "--userInput",
+                    &user_input,
+                    "--output",
+                    "json",
+                ],
+                StdDuration::from_secs(45),
+            )
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?
+        } else {
+            (status, stdout, stderr)
+        };
+
+        let v = parse_json_output(&stdout)
+            .or_else(|| parse_json_output(&stderr))
+            .ok_or_else(|| {
+                PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                    &stderr.clone().or(stdout.clone()),
+                ))
+            })?;
+
+        if v.get("success") == Some(&Value::Bool(false)) {
+            let msg = first_string(&v, &["message", "error", "reason"])
+                .unwrap_or_else(|| "ncm-cli search failed".into());
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &Some(msg),
+            )));
+        }
+
+        if status != 0 && v.get("songs").is_none() && v.get("data").is_none() {
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &stderr.or(stdout),
+            )));
+        }
+
+        let (tracks, total) = parse_search_tracks(&v, limit);
+        Ok((tracks, total))
+    }
+
+    /// User-created playlists (`ncm-cli playlist created`). Login-gated dynamic command.
+    pub async fn playlist_created(&self) -> Result<Vec<OfficialPlaylist>, PlaybackError> {
+        let v = self
+            .run_catalog_json(
+                &[
+                    "playlist",
+                    "created",
+                    "--userInput",
+                    "列出我创建的歌单",
+                    "--output",
+                    "json",
+                ],
+                "playlist created",
+            )
+            .await?;
+        Ok(parse_playlists(&v, OfficialPlaylistKind::Created))
+    }
+
+    /// User-collected playlists (`ncm-cli playlist collected`). Login-gated dynamic command.
+    pub async fn playlist_collected(&self) -> Result<Vec<OfficialPlaylist>, PlaybackError> {
+        let v = self
+            .run_catalog_json(
+                &[
+                    "playlist",
+                    "collected",
+                    "--userInput",
+                    "列出我收藏的歌单",
+                    "--output",
+                    "json",
+                ],
+                "playlist collected",
+            )
+            .await?;
+        Ok(parse_playlists(&v, OfficialPlaylistKind::Collected))
+    }
+
+    /// Playlist tracks (`ncm-cli playlist tracks --playlistId`). Login-gated dynamic command.
+    pub async fn playlist_tracks(
+        &self,
+        playlist_id: &str,
+    ) -> Result<Vec<OfficialTrack>, PlaybackError> {
+        let playlist_id = playlist_id.trim();
+        if playlist_id.is_empty() {
+            return Err(PlaybackError::ServiceUnavailable(
+                "Playlist id is required".into(),
+            ));
+        }
+        let user_input = format!("获取歌单 {} 曲目", truncate_chars(playlist_id, 24));
+        let v = self
+            .run_catalog_json(
+                &[
+                    "playlist",
+                    "tracks",
+                    "--playlistId",
+                    playlist_id,
+                    "--userInput",
+                    &user_input,
+                    "--output",
+                    "json",
+                ],
+                "playlist tracks",
+            )
+            .await?;
+        let (tracks, _) = parse_search_tracks(&v, 500);
+        Ok(tracks)
+    }
+
+    /// Daily recommend (`ncm-cli recommend daily`). Login-gated dynamic command.
+    pub async fn recommend_daily(&self) -> Result<Vec<OfficialTrack>, PlaybackError> {
+        let v = self
+            .run_catalog_json(
+                &[
+                    "recommend",
+                    "daily",
+                    "--userInput",
+                    "获取每日推荐",
+                    "--output",
+                    "json",
+                ],
+                "recommend daily",
+            )
+            .await?;
+        let (tracks, _) = parse_search_tracks(&v, 50);
+        Ok(tracks)
+    }
+
+    /// Track lyrics (`ncm-cli song lyric --songId`). Official product page documents this shape.
+    pub async fn song_lyric(&self, song_id: &str) -> Result<TrackLyricsResponse, PlaybackError> {
+        let song_id = song_id.trim();
+        if song_id.is_empty() {
+            return Err(PlaybackError::ServiceUnavailable(
+                "Song id is required for lyrics".into(),
+            ));
+        }
+        let user_input = format!("获取歌词 {}", truncate_chars(song_id, 24));
+        let v = self
+            .run_catalog_json(
+                &[
+                    "song",
+                    "lyric",
+                    "--songId",
+                    song_id,
+                    "--userInput",
+                    &user_input,
+                    "--output",
+                    "json",
+                ],
+                "song lyric",
+            )
+            .await?;
+        Ok(parse_lyrics(&v, song_id))
+    }
+
+    /// Run a login-gated catalog command and parse JSON (no secrets on argv).
+    async fn run_catalog_json(
+        &self,
+        args: &[&str],
+        label: &str,
+    ) -> Result<Value, PlaybackError> {
+        let (status, stdout, stderr) = self
+            .run(args, StdDuration::from_secs(45))
+            .await
+            .map_err(|e| PlaybackError::ServiceUnavailable(sanitize_cli_message(&Some(e))))?;
+
+        if status != 0 {
+            let msg = stderr.clone().or(stdout.clone()).unwrap_or_default();
+            let lower = msg.to_lowercase();
+            if lower.contains("unknown command") {
+                return Err(PlaybackError::ServiceUnavailable(format!(
+                    "ncm-cli {label} is unavailable (login so dynamic commands register; use @music163/ncm-cli)"
+                )));
+            }
+        }
+
+        let v = parse_json_output(&stdout)
+            .or_else(|| parse_json_output(&stderr))
+            .ok_or_else(|| {
+                PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                    &stderr.clone().or(stdout.clone()),
+                ))
+            })?;
+
+        if v.get("success") == Some(&Value::Bool(false)) {
+            let msg = first_string(&v, &["message", "error", "reason"])
+                .unwrap_or_else(|| format!("ncm-cli {label} failed"));
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &Some(msg),
+            )));
+        }
+
+        if status != 0
+            && v.get("data").is_none()
+            && v.get("playlists").is_none()
+            && v.get("songs").is_none()
+            && v.get("tracks").is_none()
+            && v.get("lrc").is_none()
+            && v.get("lyric").is_none()
+            && v.get("lyrics").is_none()
+        {
+            return Err(PlaybackError::ServiceUnavailable(sanitize_cli_message(
+                &stderr.or(stdout),
+            )));
+        }
+
+        Ok(v)
     }
 
     pub async fn player_state(&self) -> Result<CliPlayerState, PlaybackError> {
@@ -674,6 +1003,281 @@ fn first_f64(v: &Value, keys: &[&str]) -> Option<f64> {
     None
 }
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn parse_search_tracks(v: &Value, limit: u32) -> (Vec<OfficialTrack>, u32) {
+    let items = extract_song_array(v);
+    let total = first_i64(v, &["total", "songCount", "count"])
+        .or_else(|| {
+            v.get("data")
+                .and_then(|d| first_i64(d, &["total", "songCount", "count"]))
+        })
+        .unwrap_or(items.len() as i64)
+        .max(0) as u32;
+
+    let mut tracks = Vec::new();
+    for item in items.into_iter().take(limit.max(1) as usize) {
+        if let Some(track) = parse_official_track(&item) {
+            tracks.push(track);
+        }
+    }
+    let n = tracks.len() as u32;
+    (tracks, total.max(n))
+}
+
+fn extract_song_array(v: &Value) -> Vec<Value> {
+    for key in ["songs", "tracks", "list", "items", "result"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            return arr.clone();
+        }
+    }
+    if let Some(data) = v.get("data") {
+        for key in ["songs", "tracks", "list", "items", "records"] {
+            if let Some(arr) = data.get(key).and_then(|x| x.as_array()) {
+                return arr.clone();
+            }
+        }
+        if let Some(arr) = data.as_array() {
+            return arr.clone();
+        }
+    }
+    if let Some(arr) = v.as_array() {
+        return arr.clone();
+    }
+    Vec::new()
+}
+
+pub fn parse_official_track(item: &Value) -> Option<OfficialTrack> {
+    let encrypted_id = first_string(
+        item,
+        &["encryptedId", "encrypted_id", "id", "songId", "song_id"],
+    )
+    .filter(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit()))
+    .or_else(|| {
+        // Some payloads nest ids.
+        item.get("id")
+            .and_then(|id| first_string(id, &["encryptedId", "encrypted_id"]))
+    })?;
+
+    let original_id = first_i64(
+        item,
+        &["originalId", "original_id", "songId", "song_id", "id"],
+    )
+    .filter(|n| *n > 0 && *n < 10_000_000_000)
+    .or_else(|| {
+        item.get("id")
+            .and_then(|id| first_i64(id, &["originalId", "original_id", "id"]))
+    })
+    .unwrap_or(0);
+
+    let title = first_string(item, &["title", "name", "songName", "song_name"])
+        .unwrap_or_default();
+    let artist = extract_artist(item);
+    let album = first_string(item, &["album", "albumName", "album_name"]).or_else(|| {
+        item.get("album")
+            .and_then(|a| first_string(a, &["name", "title"]))
+    });
+
+    let duration_ms = first_i64(item, &["durationMs", "duration_ms", "dt", "duration"])
+        .map(|d| {
+            // CLI sometimes reports seconds.
+            if d > 0 && d < 10_000 {
+                (d as u64) * 1000
+            } else {
+                d.max(0) as u64
+            }
+        })
+        .unwrap_or(0);
+
+    let cover_url = first_string(
+        item,
+        &["coverUrl", "cover_url", "albumPic", "picUrl", "cover"],
+    )
+    .filter(|u| !u.is_empty());
+    // Never pass through raw stream URLs if a cover field was mislabeled.
+    let cover_url = cover_url.filter(|u| {
+        let lower = u.to_lowercase();
+        !lower.contains("/song/media") && !lower.contains("stream")
+    });
+
+    let (playable, unavailable_reason) = evaluate_playability(item);
+
+    let aliases = item
+        .get("alias")
+        .or_else(|| item.get("aliases"))
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+
+    Some(OfficialTrack {
+        id: TrackId::new(encrypted_id, original_id),
+        title,
+        artist,
+        album,
+        duration_ms,
+        cover_url,
+        playable,
+        unavailable_reason,
+        aliases,
+    })
+}
+
+fn parse_playlists(v: &Value, kind: OfficialPlaylistKind) -> Vec<OfficialPlaylist> {
+    let mut out = Vec::new();
+    for item in extract_playlist_array(v) {
+        if let Some(p) = parse_official_playlist(&item, kind) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn extract_playlist_array(v: &Value) -> Vec<Value> {
+    for key in ["playlists", "playlist", "list", "items", "records", "data"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            return arr.clone();
+        }
+    }
+    if let Some(data) = v.get("data") {
+        for key in ["playlists", "playlist", "list", "items", "records"] {
+            if let Some(arr) = data.get(key).and_then(|x| x.as_array()) {
+                return arr.clone();
+            }
+        }
+        if let Some(arr) = data.as_array() {
+            return arr.clone();
+        }
+    }
+    if let Some(arr) = v.as_array() {
+        return arr.clone();
+    }
+    Vec::new()
+}
+
+fn parse_official_playlist(item: &Value, kind: OfficialPlaylistKind) -> Option<OfficialPlaylist> {
+    let id = first_string(
+        item,
+        &[
+            "encryptedId",
+            "encrypted_id",
+            "playlistId",
+            "playlist_id",
+            "id",
+        ],
+    )
+    .or_else(|| {
+        item.get("id")
+            .and_then(|id| first_string(id, &["encryptedId", "encrypted_id", "id"]))
+    })
+    .filter(|s| !s.is_empty())?;
+
+    let name = first_string(item, &["name", "title", "playlistName", "playlist_name"])
+        .unwrap_or_else(|| "Untitled playlist".into());
+
+    let track_count = first_i64(
+        item,
+        &["trackCount", "track_count", "songCount", "song_count", "count"],
+    )
+    .map(|n| n.max(0) as u32);
+
+    let cover_url = first_string(
+        item,
+        &["coverUrl", "cover_url", "coverImgUrl", "picUrl", "cover"],
+    )
+    .filter(|u| {
+        let lower = u.to_lowercase();
+        !u.is_empty() && !lower.contains("stream") && !lower.contains("/song/media")
+    });
+
+    let creator = first_string(item, &["creator", "nickname", "userName", "owner"]).or_else(|| {
+        item.get("creator")
+            .and_then(|c| first_string(c, &["nickname", "name", "userName"]))
+    });
+
+    Some(OfficialPlaylist {
+        id,
+        name,
+        kind,
+        track_count,
+        cover_url,
+        creator,
+    })
+}
+
+fn parse_lyrics(v: &Value, track_id: &str) -> TrackLyricsResponse {
+    let lyrics = first_string(
+        v,
+        &["lyrics", "lyric", "lrc", "lrcContent", "lrc_content", "text"],
+    )
+    .or_else(|| {
+        v.get("data")
+            .and_then(|d| first_string(d, &["lyrics", "lyric", "lrc", "lrcContent", "text"]))
+    })
+    .or_else(|| {
+        v.get("lrc")
+            .and_then(|d| first_string(d, &["lyric", "lyrics", "text"]))
+    })
+    .unwrap_or_default();
+
+    let translated_lyrics = first_string(
+        v,
+        &[
+            "translatedLyrics",
+            "translated_lyrics",
+            "tlyric",
+            "translatedLyric",
+        ],
+    )
+    .or_else(|| {
+        v.get("data").and_then(|d| {
+            first_string(
+                d,
+                &["translatedLyrics", "tlyric", "translatedLyric", "translated"],
+            )
+        })
+    })
+    .or_else(|| {
+        v.get("tlyric")
+            .and_then(|d| first_string(d, &["lyric", "lyrics", "text"]))
+    })
+    .filter(|s| !s.is_empty());
+
+    TrackLyricsResponse {
+        track_id: track_id.to_string(),
+        lyrics,
+        translated_lyrics,
+    }
+}
+
+fn extract_artist(item: &Value) -> String {
+    if let Some(s) = first_string(item, &["artist", "artists", "arName", "singer"]) {
+        if !s.starts_with('[') {
+            return s;
+        }
+    }
+    if let Some(arr) = item
+        .get("artists")
+        .or_else(|| item.get("ar"))
+        .and_then(|x| x.as_array())
+    {
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(|a| first_string(a, &["name", "nickname", "artistName"]))
+            .collect();
+        if !names.is_empty() {
+            return names.join(" / ");
+        }
+    }
+    String::new()
+}
+
 fn qr_svg_data_url(content: &str) -> String {
     match qrcode::QrCode::new(content.as_bytes()) {
         Ok(code) => {
@@ -747,6 +1351,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_playlist_summary() {
+        let v = serde_json::json!({
+            "playlists": [{
+                "id": "12345",
+                "name": "跑步",
+                "trackCount": 12,
+                "coverUrl": "https://example.com/cover.jpg"
+            }]
+        });
+        let list = parse_playlists(&v, OfficialPlaylistKind::Created);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "12345");
+        assert_eq!(list[0].name, "跑步");
+        assert_eq!(list[0].track_count, Some(12));
+    }
+
+    #[test]
+    fn parse_lyrics_lrc_shape() {
+        let v = serde_json::json!({
+            "lrc": { "lyric": "[00:01.00] hello" },
+            "tlyric": { "lyric": "[00:01.00] 你好" }
+        });
+        let lyrics = parse_lyrics(&v, "abc");
+        assert!(lyrics.lyrics.contains("hello"));
+        assert_eq!(lyrics.translated_lyrics.as_deref(), Some("[00:01.00] 你好"));
+    }
+
+    #[test]
     fn encrypt_credentials_produces_json() {
         let blob = encrypt_credentials(br#"{"appId":"a","privateKey":"b"}"#).unwrap();
         let v: Value = serde_json::from_slice(&blob).unwrap();
@@ -776,5 +1408,40 @@ mod tests {
         let msg = sanitize_cli_message(&Some("fail https://music.163.com/song/media/outer/url".into()));
         assert!(msg.contains("[redacted]"));
         assert!(!msg.contains("music.163.com"));
+    }
+
+    #[test]
+    fn parse_search_track_marks_unplayable() {
+        let item = serde_json::json!({
+            "encryptedId": "563CB2ED085B5CBE6C8776A20DFF9991",
+            "originalId": 1847219367,
+            "title": "Beautiful",
+            "artist": "THOME",
+            "duration": 200000,
+            "visible": false,
+            "playFlag": false
+        });
+        let track = parse_official_track(&item).unwrap();
+        assert!(!track.playable);
+        assert_eq!(track.id.original_id, 1847219367);
+    }
+
+    #[test]
+    fn parse_search_track_playable_baseline() {
+        let item = serde_json::json!({
+            "id": "563CB2ED085B5CBE6C8776A20DFF9991",
+            "originalId": 1847219367,
+            "name": "Beautiful",
+            "artists": [{"name": "THOME"}],
+            "duration": 200,
+            "visible": true,
+            "playFlag": true,
+            "plLevel": "standard",
+            "freeTrailFlag": false
+        });
+        let track = parse_official_track(&item).unwrap();
+        assert!(track.playable);
+        assert_eq!(track.duration_ms, 200_000);
+        assert_eq!(track.artist, "THOME");
     }
 }

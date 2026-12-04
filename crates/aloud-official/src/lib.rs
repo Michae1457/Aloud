@@ -9,8 +9,10 @@
 
 pub mod auth;
 pub mod credentials;
+pub mod gateway;
 pub mod mpv;
 pub mod ncm_cli;
+pub mod playability;
 pub mod player;
 pub mod service;
 

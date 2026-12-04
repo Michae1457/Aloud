@@ -9,6 +9,7 @@ export type OfficialTrackDto = {
   coverUrl?: string;
   playable: boolean;
   unavailableReason?: string;
+  aliases?: string[];
 };
 
 export type OfficialPlayerStateDto = {
@@ -39,6 +40,34 @@ export type CatalogSearchResponseDto = {
   total: number;
   offset: number;
   hasMore: boolean;
+};
+
+export type OfficialPlaylistDto = {
+  id: string;
+  name: string;
+  kind: 'created' | 'collected';
+  trackCount?: number;
+  coverUrl?: string;
+  creator?: string;
+};
+
+export type PlaylistListResponseDto = {
+  playlists: OfficialPlaylistDto[];
+};
+
+export type PlaylistTracksResponseDto = {
+  playlistId: string;
+  tracks: OfficialTrackDto[];
+};
+
+export type DailyRecommendResponseDto = {
+  tracks: OfficialTrackDto[];
+};
+
+export type TrackLyricsResponseDto = {
+  trackId: string;
+  lyrics: string;
+  translatedLyrics?: string;
 };
 
 export type AssetDto = {
