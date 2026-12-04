@@ -1,0 +1,62 @@
+---
+description: Cloud Agents must commit as the repository owner, Wenhan Xu
+alwaysApply: true
+---
+
+# Git authorship for Cloud Agents
+
+Every git commit a Cloud Agent creates in this repository must use this identity for **both** author and committer:
+
+- name: `Wenhan Xu`
+- email: `Michae1457@users.noreply.github.com`
+
+This is the repository owner's GitHub noreply identity. Do not invent a different name or email. Do not use the owner's personal Gmail address in its place.
+
+## Before every commit
+
+Set the local repository identity, then export the author and committer environment variables so they override any Cursor Agent defaults already present in the environment. Do this again before each `git commit`, including amend, rebase, and cherry-pick:
+
+```bash
+git config --local user.name "Wenhan Xu"
+git config --local user.email "Michae1457@users.noreply.github.com"
+
+export GIT_AUTHOR_NAME="Wenhan Xu"
+export GIT_AUTHOR_EMAIL="Michae1457@users.noreply.github.com"
+export GIT_COMMITTER_NAME="Wenhan Xu"
+export GIT_COMMITTER_EMAIL="Michae1457@users.noreply.github.com"
+```
+
+`git config` here is local to this clone. Do not set `user.name` or `user.email` globally.
+
+Pass the same environment variables on the commit command itself when the shell might not keep exports:
+
+```bash
+GIT_AUTHOR_NAME="Wenhan Xu" \
+GIT_AUTHOR_EMAIL="Michae1457@users.noreply.github.com" \
+GIT_COMMITTER_NAME="Wenhan Xu" \
+GIT_COMMITTER_EMAIL="Michae1457@users.noreply.github.com" \
+git commit
+```
+
+After committing, check `git log -1 --format=fuller`. Author and committer must both be `Wenhan Xu <Michae1457@users.noreply.github.com>`. If a commit you just created still uses the wrong identity and has not been pushed, amend or recreate it with the identity above before pushing.
+
+## Forbidden identity
+
+Never use `Cursor Agent` or `cursoragent@cursor.com` as author or committer. That includes:
+
+- `git config` values `user.name=Cursor Agent` or `user.email=cursoragent@cursor.com`
+- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, or `GIT_COMMITTER_EMAIL` set to those values
+- `git commit --author="Cursor Agent <cursoragent@cursor.com>"` or any other `--author` that is not Wenhan Xu
+
+Never add a `Co-authored-by` trailer for Cursor Agent or `cursoragent@cursor.com`. Do not add, keep, or restore any of these lines:
+
+```text
+Co-authored-by: Cursor Agent <cursoragent@cursor.com>
+Co-authored-by: cursoragent@cursor.com
+```
+
+A `Co-authored-by` trailer for `Wenhan Xu <Michae1457@users.noreply.github.com>` may already be inserted by the environment. Do not replace that trailer with the Cursor Agent identity, and do not switch the author or committer back to Cursor Agent because the trailer is present.
+
+## Signing
+
+Hosted Cloud Agent commit signing is tied to the Cursor Agent key. Commits made with the owner identity above may lose the GitHub Verified badge. That tradeoff is accepted. Do not change the author or committer back to `Cursor Agent` / `cursoragent@cursor.com` in order to keep a Verified badge.
