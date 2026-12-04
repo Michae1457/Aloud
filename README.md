@@ -50,12 +50,12 @@ The frontend HTTP client (when `NEXT_PUBLIC_USE_MOCK=false`) maps Quiet Room con
 ## Hard constraints
 
 1. **Dual-deck practice is only for user-owned local files** or OS-mounted cloud folders. NetEase streaming audio never enters the self-built file engine.
-2. **NetEase streaming stays on the official path:** Open Platform API → official playback service → mpv, in-process. No orpheus, and do not launch the official NetEase GUI.
+2. **NetEase streaming stays on the official path:** `@music163/ncm-cli` (Open Platform) → mpv (ncm-cli-owned, headless). Aloud owns play/pause/resume/stop/volume/state via `/v1/official-player/*`. No orpheus, no NetEase GUI, no Aloud mpv wrapper, no window embedding.
 3. **No unofficial APIs.** No reverse-engineered clients, no unauthorized third-party NetEase APIs (including NeteaseCloudMusicApi), no browser/HTMLAudio direct stream URLs.
 4. **The two playback layers never stack on the same output.** Hand-off goes through `/v1/playback/hand-off/*`. Streaming never enters the file engine.
 5. **Credentials stay in the OS keychain.** AppID, PrivateKey, and user tokens are never committed, logged, sent to the UI, or stored as plaintext in SQLite. This repo must not contain `.env` files or secrets.
 
-Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. This tree does **not** implement official-console verification, QR login, or signed-in real playback — those wait on the user.
+Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. QR login and official play controls are wired through ncm-cli once credentials and login are present; catalog search / seek / official-import stay unconnected.
 
 ## Requirements
 

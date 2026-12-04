@@ -325,6 +325,20 @@ export async function createApiClient(
     }
   }
 
+  /** Build /v1/official-player/play body; include originalId when known (ncm-cli needs both). */
+  function officialPlayBody(trackId: string): Record<string, unknown> {
+    const cached = trackCache.get(trackId);
+    const fromState =
+      lastPlayerState?.currentTrack?.id.encryptedId === trackId
+        ? lastPlayerState.currentTrack.id.originalId
+        : undefined;
+    const originalId = cached?.id.originalId || fromState;
+    if (originalId && Number(originalId) !== 0) {
+      return { trackId, originalId: Number(originalId) };
+    }
+    return { trackId };
+  }
+
   async function engineControl(op: ControlOp): Promise<FileEngineStateDto | null> {
     try {
       const state = await modulePost<FileEngineStateDto>(
@@ -478,7 +492,7 @@ export async function createApiClient(
       }
       const trackId = lastPlayerState?.currentTrack?.id.encryptedId;
       if (trackId) {
-        await officialPlayerPost('play', { trackId });
+        await officialPlayerPost('play', officialPlayBody(trackId));
       }
     },
     async pause() {
@@ -500,7 +514,7 @@ export async function createApiClient(
       await officialPlayerPost('volume', { volume });
     },
     async playTrack(trackId) {
-      await officialPlayerPost('play', { trackId });
+      await officialPlayerPost('play', officialPlayBody(trackId));
     },
     subscribeState(callback) {
       // Official-shell events: root WS /ws on aloud-core (not file-engine /v1/ws).
@@ -874,7 +888,7 @@ export async function createApiClient(
         }
         const first = dto.queue.find((q) => q.encryptedId)?.encryptedId;
         if (first) {
-          await officialPlayerPost('play', { trackId: first });
+          await officialPlayerPost('play', officialPlayBody(first));
         }
         const built = await queue.getQueue();
         return { queue: built, canPlay: true };
@@ -956,7 +970,7 @@ export async function createApiClient(
             '对照里还没有可在干净壳播放的官方 ID。等 listen 账本补齐后再切换，不走非官方检索。',
         });
       }
-      await officialPlayerPost('play', { trackId: encryptedId });
+      await officialPlayerPost('play', officialPlayBody(encryptedId));
     },
     async previewVersion(versionId) {
       const encryptedId = await resolveEncryptedId(versionId);
@@ -969,7 +983,7 @@ export async function createApiClient(
       }
       // Wesley handoff path, then Hayden official shell play.
       await playback.handoffToOfficial(encryptedId);
-      await officialPlayerPost('play', { trackId: encryptedId });
+      await officialPlayerPost('play', officialPlayBody(encryptedId));
     },
     async loadVersionToDeck(versionId, deck) {
       let fileId: string | null = null;

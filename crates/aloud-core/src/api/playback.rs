@@ -59,7 +59,7 @@ pub async fn handoff_to_file(
 /// POST /v1/playback/hand-off/to-official
 ///
 /// Must not return HTTP 2xx when the official target is not ready (missing
-/// credentials, keychain degraded, user not logged in, or official play unwired).
+/// credentials, keychain degraded, user not logged in, ncm-cli/mpv missing).
 /// Keeps error code `PLAYBACK_HANDOFF_TARGET_NOT_READY` when applicable.
 pub async fn handoff_to_official(
     State(state): State<AppState>,
@@ -71,6 +71,9 @@ pub async fn handoff_to_official(
             "A hand-off is already in progress",
         );
     }
+
+    // Login can flip readiness after startup — refresh before deciding.
+    let _ = state.refresh_official_availability().await;
 
     if !state.official.playback_target_ready().await {
         let reason = state.official.playback_target_not_ready_reason().await;

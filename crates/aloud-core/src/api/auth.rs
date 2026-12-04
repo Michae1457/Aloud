@@ -35,9 +35,13 @@ pub async fn login_wait(
     State(state): State<AppState>,
 ) -> (StatusCode, Json<ApiResponse<LoginWaitResponse>>) {
     match state.official.auth.wait_login().await {
-        Ok(login_state) => ok(LoginWaitResponse {
-            state: login_state,
-        }),
+        Ok(login_state) => {
+            // Successful login can make official play ready for to-official.
+            let _ = state.refresh_official_availability().await;
+            ok(LoginWaitResponse {
+                state: login_state,
+            })
+        }
         Err(aloud_types::AuthError::QrExpired) => err_code(
             ErrorCode::AuthQrExpired,
             "QR code expired. Please start a new login.",
@@ -55,7 +59,11 @@ pub async fn logout(
     State(state): State<AppState>,
 ) -> (StatusCode, Json<ApiResponse<EmptyResponse>>) {
     match state.official.auth.logout().await {
-        Ok(()) => ok(EmptyResponse {}),
+        Ok(()) => {
+            let _ = state.official.player.stop().await;
+            let _ = state.refresh_official_availability().await;
+            ok(EmptyResponse {})
+        }
         Err(e) => err(e.into()),
     }
 }
