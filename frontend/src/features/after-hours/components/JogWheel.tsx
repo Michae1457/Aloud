@@ -1,0 +1,156 @@
+'use client';
+
+import { useRef, useCallback, useState, useEffect } from 'react';
+import { clsx } from 'clsx';
+
+interface JogWheelProps {
+  deck: 'A' | 'B';
+  position: number;
+  duration: number;
+  isPlaying: boolean;
+  onScratch: (delta: number) => void;
+  onNudge: (direction: 'forward' | 'backward') => void;
+  className?: string;
+}
+
+export function JogWheel({
+  deck,
+  position,
+  duration,
+  isPlaying,
+  onScratch,
+  onNudge,
+  className,
+}: JogWheelProps) {
+  const wheelRef = useRef<HTMLDivElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const lastAngleRef = useRef<number | null>(null);
+  const rotationRef = useRef(0);
+
+  useEffect(() => {
+    if (!isDragging && isPlaying && duration > 0) {
+      const rpm = 33.33;
+      const degreesPerSecond = (rpm / 60) * 360;
+      rotationRef.current = (position / duration) * 360 * (duration / (60 / rpm));
+    }
+  }, [position, duration, isPlaying, isDragging]);
+
+  const getAngle = useCallback((clientX: number, clientY: number) => {
+    const wheel = wheelRef.current;
+    if (!wheel) return 0;
+
+    const rect = wheel.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    return Math.atan2(clientY - centerY, clientX - centerX) * (180 / Math.PI);
+  }, []);
+
+  const handleStart = useCallback((clientX: number, clientY: number) => {
+    setIsDragging(true);
+    lastAngleRef.current = getAngle(clientX, clientY);
+  }, [getAngle]);
+
+  const handleMove = useCallback((clientX: number, clientY: number) => {
+    if (!isDragging || lastAngleRef.current === null) return;
+
+    const currentAngle = getAngle(clientX, clientY);
+    let delta = currentAngle - lastAngleRef.current;
+
+    if (delta > 180) delta -= 360;
+    if (delta < -180) delta += 360;
+
+    rotationRef.current += delta;
+    onScratch(delta / 360);
+    lastAngleRef.current = currentAngle;
+  }, [isDragging, getAngle, onScratch]);
+
+  const handleEnd = useCallback(() => {
+    setIsDragging(false);
+    lastAngleRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!isDragging) return;
+
+    const handleMouseMove = (e: MouseEvent) => handleMove(e.clientX, e.clientY);
+    const handleMouseUp = () => handleEnd();
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches[0]) handleMove(e.touches[0].clientX, e.touches[0].clientY);
+    };
+    const handleTouchEnd = () => handleEnd();
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.addEventListener('touchmove', handleTouchMove);
+    document.addEventListener('touchend', handleTouchEnd);
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.removeEventListener('touchmove', handleTouchMove);
+      document.removeEventListener('touchend', handleTouchEnd);
+    };
+  }, [isDragging, handleMove, handleEnd]);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    handleStart(e.clientX, e.clientY);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches[0]) {
+      handleStart(e.touches[0].clientX, e.touches[0].clientY);
+    }
+  };
+
+  const deckColor = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
+
+  return (
+    <div
+      ref={wheelRef}
+      className={clsx(
+        'jog-wheel relative aspect-square rounded-full cursor-grab select-none',
+        isDragging && 'cursor-grabbing',
+        className
+      )}
+      onMouseDown={handleMouseDown}
+      onTouchStart={handleTouchStart}
+      style={{
+        background: `radial-gradient(circle at 30% 30%, #2a2a2a 0%, #1a1a1a 50%, #0a0a0a 100%)`,
+        boxShadow: `inset 0 2px 4px rgba(255,255,255,0.05), 0 4px 12px rgba(0,0,0,0.5)`,
+      }}
+    >
+      <div
+        className="absolute inset-4 rounded-full"
+        style={{
+          background: `conic-gradient(from ${rotationRef.current}deg, ${deckColor}20 0deg, transparent 90deg, ${deckColor}20 180deg, transparent 270deg)`,
+          transform: `rotate(${rotationRef.current}deg)`,
+          transition: isDragging ? 'none' : 'transform 0.1s linear',
+        }}
+      />
+
+      <div className="absolute inset-0 flex items-center justify-center">
+        <div
+          className="w-3 h-3 rounded-full"
+          style={{
+            backgroundColor: deckColor,
+            boxShadow: `0 0 8px ${deckColor}`,
+          }}
+        />
+      </div>
+
+      <div
+        className="absolute top-1/2 left-1/2 w-px h-1/3 origin-bottom"
+        style={{
+          backgroundColor: deckColor,
+          transform: `translate(-50%, -100%) rotate(${rotationRef.current}deg)`,
+          transition: isDragging ? 'none' : 'transform 0.1s linear',
+        }}
+      />
+
+      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 text-xs text-text-muted">
+        速度
+      </div>
+    </div>
+  );
+}

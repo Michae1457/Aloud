@@ -1,0 +1,438 @@
+'use client';
+
+import { useEffect, useCallback } from 'react';
+import { clsx } from 'clsx';
+import { getApiClient } from '@/api';
+import { useDecksStore } from '@/store/decks';
+import { useAppStore } from '@/store/app';
+import type { DeckState, Track } from '@/types';
+import { Cover } from '@/components/ui/Cover';
+import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
+import { JogWheel } from './components/JogWheel';
+import { DeckWaveform } from './components/DeckWaveform';
+import { HotCuePads, TransportButtons } from './components/HotCuePads';
+import { MixerPanel } from './components/MixerPanel';
+import { MOCK_TRACKS } from '@/mock/data';
+
+type ViewState = 'empty' | 'one' | 'both';
+
+export function AfterHoursView() {
+  const deckA = useDecksStore((s) => s.deckA);
+  const deckB = useDecksStore((s) => s.deckB);
+  const mixer = useDecksStore((s) => s.mixer);
+  const syncEnabled = useDecksStore((s) => s.syncEnabled);
+  const updateDeck = useDecksStore((s) => s.updateDeck);
+  const updateMixer = useDecksStore((s) => s.updateMixer);
+  const loadTrack = useDecksStore((s) => s.loadTrack);
+  const setSync = useDecksStore((s) => s.setSync);
+  const triggerCue = useDecksStore((s) => s.triggerCue);
+  const setCuePoint = useDecksStore((s) => s.setCuePoint);
+
+  const setActiveEngine = useAppStore((s) => s.setActiveEngine);
+  const openTeachStructure = useAppStore((s) => s.openTeachStructure);
+  const openParallelLives = useAppStore((s) => s.openParallelLives);
+
+  useEffect(() => {
+    setActiveEngine('file');
+    
+    const api = getApiClient();
+    const unsubA = api.fileEngine.subscribeDeckState('A', (state) => {
+      useDecksStore.setState({ deckA: state });
+    });
+    const unsubB = api.fileEngine.subscribeDeckState('B', (state) => {
+      useDecksStore.setState({ deckB: state });
+    });
+    const unsubMixer = api.fileEngine.subscribeMixerState((state) => {
+      useDecksStore.setState({ mixer: state });
+    });
+
+    return () => {
+      unsubA();
+      unsubB();
+      unsubMixer();
+    };
+  }, [setActiveEngine]);
+
+  const viewState: ViewState = !deckA.track && !deckB.track
+    ? 'empty'
+    : deckA.track && deckB.track
+    ? 'both'
+    : 'one';
+
+  const handleLoadDemo = (deck: 'A' | 'B') => {
+    const track = deck === 'A' ? MOCK_TRACKS[0] : MOCK_TRACKS[1];
+    loadTrack(deck, track);
+  };
+
+  const handlePlayPause = async (deck: 'A' | 'B') => {
+    const api = getApiClient();
+    const deckState = deck === 'A' ? deckA : deckB;
+    if (deckState.isPlaying) {
+      await api.fileEngine.pauseDeck(deck);
+    } else {
+      await api.fileEngine.playDeck(deck);
+    }
+  };
+
+  const handleSeek = async (deck: 'A' | 'B', position: number) => {
+    const api = getApiClient();
+    await api.fileEngine.seekDeck(deck, position);
+  };
+
+  const handleScratch = useCallback((deck: 'A' | 'B', delta: number) => {
+    const deckState = deck === 'A' ? deckA : deckB;
+    if (!deckState.track) return;
+    const newPosition = Math.max(0, Math.min(
+      deckState.track.duration,
+      deckState.position + delta * deckState.track.duration * 0.1
+    ));
+    updateDeck(deck, { position: newPosition });
+  }, [deckA, deckB, updateDeck]);
+
+  const handleNudge = async (deck: 'A' | 'B', direction: 'forward' | 'backward') => {
+    const api = getApiClient();
+    await api.fileEngine.nudge(deck, direction);
+  };
+
+  const handleTriggerCue = (deck: 'A' | 'B', cueId: number) => {
+    triggerCue(deck, cueId);
+  };
+
+  const handleSetCue = (deck: 'A' | 'B', cueId: number) => {
+    const deckState = deck === 'A' ? deckA : deckB;
+    setCuePoint(deck, {
+      id: cueId,
+      position: deckState.position,
+      color: ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6'][cueId - 1],
+    });
+  };
+
+  const handleMixerChange = (deck: 'A' | 'B', key: string, value: number | boolean) => {
+    const channelKey = deck === 'A' ? 'deckA' : 'deckB';
+    updateMixer({
+      [channelKey]: { ...mixer[channelKey], [key]: value },
+    });
+  };
+
+  if (viewState === 'empty') {
+    return <EmptyState onLoadDemo={() => handleLoadDemo('A')} openTeachStructure={openTeachStructure} />;
+  }
+
+  if (viewState === 'one') {
+    const activeDeck = deckA.track ? 'A' : 'B';
+    const activeTrack = deckA.track || deckB.track;
+
+    return (
+      <OneFileState
+        deck={activeDeck}
+        track={activeTrack!}
+        onLoadOther={() => handleLoadDemo(activeDeck === 'A' ? 'B' : 'A')}
+        openTeachStructure={openTeachStructure}
+      />
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-bg-base">
+      <TopBar />
+
+      <div className="flex-shrink-0 flex h-16 border-b border-border-subtle">
+        <DeckWaveform
+          deck="A"
+          waveform={deckA.waveformData}
+          beatGrid={deckA.gridData}
+          cuePoints={deckA.cuePoints}
+          position={deckA.position}
+          duration={deckA.track?.duration || 0}
+          bpm={deckA.bpm}
+          musicalKey={deckA.track?.key || ''}
+          onClick={(pos) => handleSeek('A', pos)}
+          className="flex-1 bg-deck-a/10"
+        />
+        <DeckWaveform
+          deck="B"
+          waveform={deckB.waveformData}
+          beatGrid={deckB.gridData}
+          cuePoints={deckB.cuePoints}
+          position={deckB.position}
+          duration={deckB.track?.duration || 0}
+          bpm={deckB.bpm}
+          musicalKey={deckB.track?.key || ''}
+          onClick={(pos) => handleSeek('B', pos)}
+          className="flex-1 bg-deck-b/10"
+        />
+      </div>
+
+      <div className="flex-1 flex overflow-hidden">
+        <DeckColumn
+          deck="A"
+          deckState={deckA}
+          syncEnabled={syncEnabled.A}
+          onPlayPause={() => handlePlayPause('A')}
+          onScratch={(delta) => handleScratch('A', delta)}
+          onNudge={(dir) => handleNudge('A', dir)}
+          onTriggerCue={(id) => handleTriggerCue('A', id)}
+          onSetCue={(id) => handleSetCue('A', id)}
+          onSync={() => setSync('A', !syncEnabled.A)}
+        />
+
+        <MixerPanel
+          deckA={mixer.deckA}
+          deckB={mixer.deckB}
+          crossfader={mixer.crossfader}
+          cueMix={mixer.cueMix}
+          onDeckAChange={(k, v) => handleMixerChange('A', k, v)}
+          onDeckBChange={(k, v) => handleMixerChange('B', k, v)}
+          onCrossfaderChange={(v) => updateMixer({ crossfader: v })}
+          onCueMixChange={(v) => updateMixer({ cueMix: v })}
+          className="w-48 border-x border-border-subtle"
+        />
+
+        <DeckColumn
+          deck="B"
+          deckState={deckB}
+          syncEnabled={syncEnabled.B}
+          onPlayPause={() => handlePlayPause('B')}
+          onScratch={(delta) => handleScratch('B', delta)}
+          onNudge={(dir) => handleNudge('B', dir)}
+          onTriggerCue={(id) => handleTriggerCue('B', id)}
+          onSetCue={(id) => handleSetCue('B', id)}
+          onSync={() => setSync('B', !syncEnabled.B)}
+        />
+      </div>
+
+      <div className="flex-shrink-0 p-4 border-t border-border-subtle flex items-center justify-between">
+        <div className="text-xs text-text-muted">
+          左右声道分听，左主输出，右预听，播控仅在上。
+        </div>
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={() => openParallelLives(deckA.track?.id || '')}>
+            Parallel Lives
+          </Button>
+          <Button variant="outline" size="sm">
+            保存 After Hours
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TopBar() {
+  return (
+    <header className="flex-shrink-0 p-4 border-b border-border-subtle flex items-center gap-4">
+      <div className="flex items-center gap-2 text-sm">
+        <span className="text-text-muted">听结构</span>
+        <span className="text-text-secondary">→</span>
+        <span className="text-accent">对拍起歌</span>
+        <span className="text-text-secondary">→</span>
+        <span className="text-text-muted">按乐句切换</span>
+        <span className="text-text-secondary">→</span>
+        <span className="text-text-muted">用 EQ 切低音让通道</span>
+      </div>
+      <div className="flex-1" />
+      <span className="text-xs text-text-muted">Sync 可关</span>
+      <span className="text-xs text-text-muted">单独出电脑可左右声道分听</span>
+    </header>
+  );
+}
+
+function DeckColumn({
+  deck,
+  deckState,
+  syncEnabled,
+  onPlayPause,
+  onScratch,
+  onNudge,
+  onTriggerCue,
+  onSetCue,
+  onSync,
+}: {
+  deck: 'A' | 'B';
+  deckState: DeckState;
+  syncEnabled: boolean;
+  onPlayPause: () => void;
+  onScratch: (delta: number) => void;
+  onNudge: (direction: 'forward' | 'backward') => void;
+  onTriggerCue: (cueId: number) => void;
+  onSetCue: (cueId: number) => void;
+  onSync: () => void;
+}) {
+  const color = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
+
+  return (
+    <div className="flex-1 flex flex-col p-4 gap-4">
+      <div className="flex items-start gap-4">
+        <div
+          className="text-sm font-medium px-2 py-1 rounded"
+          style={{ backgroundColor: `${color}20`, color }}
+        >
+          {deck} 盘
+        </div>
+        {deckState.track && (
+          <>
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-text-primary truncate">
+                {deckState.track.title}
+              </div>
+              <div className="text-sm text-text-secondary">
+                {deckState.track.artist}
+              </div>
+            </div>
+            <Badge variant="file">文件</Badge>
+          </>
+        )}
+      </div>
+
+      <div className="flex-1 flex items-center justify-center">
+        <JogWheel
+          deck={deck}
+          position={deckState.position}
+          duration={deckState.track?.duration || 0}
+          isPlaying={deckState.isPlaying}
+          onScratch={onScratch}
+          onNudge={onNudge}
+          className="w-48 h-48"
+        />
+      </div>
+
+      <HotCuePads
+        cuePoints={deckState.cuePoints}
+        activeCues={deckState.activeCues}
+        onTrigger={onTriggerCue}
+        onSet={onSetCue}
+        className="w-48 mx-auto"
+      />
+
+      <TransportButtons
+        isPlaying={deckState.isPlaying}
+        onPlay={onPlayPause}
+        onCue={() => onTriggerCue(1)}
+        onSync={onSync}
+        syncEnabled={syncEnabled}
+        className="justify-center"
+      />
+
+      {deck === 'B' && deckState.track && (
+        <div className="text-center">
+          <Button variant="ghost" size="sm">
+            对上拍后再起 B 盘
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({
+  onLoadDemo,
+  openTeachStructure,
+}: {
+  onLoadDemo: () => void;
+  openTeachStructure: (track: Track) => void;
+}) {
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <header className="flex-shrink-0 p-6">
+        <h1 className="text-2xl font-semibold text-text-primary mb-1">After Hours</h1>
+        <p className="text-sm text-text-secondary">
+          添加文件到 A 盘，开始练习。双盘需要你拥有的文件。
+        </p>
+      </header>
+
+      <div className="flex-1 flex items-center justify-center">
+        <div className="text-center max-w-md">
+          <div className="w-48 h-48 mx-auto mb-6 rounded-lg bg-bg-surface flex items-center justify-center">
+            <div className="text-4xl text-text-muted">A</div>
+          </div>
+          <h2 className="text-xl font-medium text-text-primary mb-2">添加文件开始</h2>
+          <p className="text-text-secondary mb-6">
+            从 Quiet Room 找一首有文件的歌，或直接添加本地文件。
+          </p>
+          <div className="flex gap-3 justify-center">
+            <Button variant="primary" onClick={onLoadDemo}>
+              添加文件
+            </Button>
+            <Button variant="outline" onClick={() => openTeachStructure(MOCK_TRACKS[0])}>
+              听结构
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OneFileState({
+  deck,
+  track,
+  onLoadOther,
+  openTeachStructure,
+}: {
+  deck: 'A' | 'B';
+  track: Track;
+  onLoadOther: () => void;
+  openTeachStructure: (track: Track) => void;
+}) {
+  const otherDeck = deck === 'A' ? 'B' : 'A';
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <header className="flex-shrink-0 p-6">
+        <h1 className="text-2xl font-semibold text-text-primary mb-1">After Hours</h1>
+        <p className="text-sm text-text-secondary">
+          已放到 {deck} 盘。两路都有文件后，再展开可对拍的双盘。
+        </p>
+      </header>
+
+      <div className="flex-1 flex gap-8 p-6">
+        <div className="w-80 flex-shrink-0">
+          <div className="relative aspect-square rounded-lg overflow-hidden mb-4">
+            <Cover
+              src={track.coverUrl}
+              alt={track.title}
+              size="xl"
+              className="w-full h-full"
+            />
+            <div className="absolute bottom-2 left-2">
+              <div className="text-xs text-white bg-black/60 px-2 py-1 rounded">
+                {track.title}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="text-sm font-medium px-2 py-1 rounded inline-block mb-2"
+            style={{
+              backgroundColor: deck === 'A' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(249, 115, 22, 0.2)',
+              color: deck === 'A' ? '#3b82f6' : '#f97316',
+            }}
+          >
+            {deck} 盘
+          </div>
+
+          <h2 className="text-2xl font-semibold text-text-primary">{track.title}</h2>
+          <p className="text-text-secondary mb-2">{track.artist} · 文件</p>
+        </div>
+
+        <div className="flex-1">
+          <p className="text-text-secondary mb-4">
+            只有一路有文件时，先补上另一路，不开始残缺的对拍。
+          </p>
+
+          <div className="flex items-center gap-2 mb-6">
+            <Badge variant="file">文件</Badge>
+            <Button variant="primary" onClick={onLoadOther}>
+              添加文件后才能放到 {otherDeck} 盘
+            </Button>
+          </div>
+
+          <Button variant="outline" onClick={() => openTeachStructure(track)}>
+            听结构
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

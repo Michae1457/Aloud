@@ -1,0 +1,285 @@
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import { clsx } from 'clsx';
+import { getApiClient } from '@/api';
+import { usePlaybackStore } from '@/store/playback';
+import { useAppStore } from '@/store/app';
+import type { Track, QueueItem, SearchResult } from '@/types';
+import { Cover } from '@/components/ui/Cover';
+import { Badge, SourceBadge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
+import { TrackItem } from '@/components/ui/TrackItem';
+import { SearchBar } from './SearchBar';
+
+export function QuietRoomView() {
+  const playbackState = usePlaybackStore((s) => s.state);
+  const queue = usePlaybackStore((s) => s.queue);
+  const setQueue = usePlaybackStore((s) => s.setQueue);
+  const openParallelLives = useAppStore((s) => s.openParallelLives);
+  const openTeachStructure = useAppStore((s) => s.openTeachStructure);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
+
+  useEffect(() => {
+    const api = getApiClient();
+    const unsubscribe = api.queue.subscribeQueue(setQueue);
+    return unsubscribe;
+  }, [setQueue]);
+
+  const handleSearch = useCallback(async (query: string) => {
+    setSearchQuery(query);
+    if (!query.trim()) {
+      setSearchResults(null);
+      return;
+    }
+
+    setIsSearching(true);
+    try {
+      const api = getApiClient();
+      const results = await api.search.search(query);
+      setSearchResults(results);
+    } catch (error) {
+      console.error('Search failed:', error);
+    } finally {
+      setIsSearching(false);
+    }
+  }, []);
+
+  const handlePlayTrack = async (track: Track) => {
+    const api = getApiClient();
+    await api.player.playTrack(track.id);
+  };
+
+  const handleAddToQueue = async (track: Track) => {
+    const api = getApiClient();
+    await api.queue.addToQueue(track.id);
+  };
+
+  const { currentTrack } = playbackState;
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <header className="flex-shrink-0 p-6 pb-4">
+        <h1 className="text-2xl font-semibold text-text-primary mb-1">Quiet Room</h1>
+        <p className="text-sm text-text-secondary">
+          干净播放壳。当前是网易云流媒体，播放不会跳出官方 App
+        </p>
+      </header>
+
+      <div className="flex-shrink-0 px-6 pb-4">
+        <SearchBar onSearch={handleSearch} className="max-w-md" />
+      </div>
+
+      <div className="flex-1 overflow-auto px-6 pb-6">
+        {searchQuery && searchResults ? (
+          <SearchResults
+            results={searchResults}
+            isSearching={isSearching}
+            query={searchQuery}
+            onPlay={handlePlayTrack}
+            onAddToQueue={handleAddToQueue}
+            openTeachStructure={openTeachStructure}
+          />
+        ) : (
+          <div className="flex gap-8">
+            <NowPlaying
+              track={currentTrack}
+              onOpenParallelLives={() => currentTrack && openParallelLives(currentTrack.id)}
+              onOpenTeach={() => currentTrack && openTeachStructure(currentTrack)}
+            />
+            <Queue
+              items={queue}
+              currentTrackId={currentTrack?.id}
+              onPlay={handlePlayTrack}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NowPlaying({
+  track,
+  onOpenParallelLives,
+  onOpenTeach,
+}: {
+  track: Track | null;
+  onOpenParallelLives: () => void;
+  onOpenTeach: () => void;
+}) {
+  if (!track) {
+    return (
+      <div className="w-80">
+        <div className="aspect-square bg-bg-surface rounded-lg flex items-center justify-center">
+          <span className="text-text-muted">选择一首歌开始播放</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-80 flex-shrink-0">
+      <div className="aspect-square rounded-lg overflow-hidden mb-4 relative">
+        <Cover src={track.coverUrl} alt={track.title} size="xl" className="w-full h-full" />
+        <div className="absolute bottom-2 left-2">
+          <div className="text-xs text-white bg-black/60 px-2 py-1 rounded">
+            {track.title}
+          </div>
+        </div>
+      </div>
+
+      <div className="mb-4">
+        <h2 className="text-3xl font-semibold text-text-primary mb-1">{track.title}</h2>
+        <div className="flex items-center gap-2 text-text-secondary">
+          <span>{track.artist}</span>
+          {track.album && (
+            <>
+              <span>·</span>
+              <span>{track.album}</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 mb-4">
+        <SourceBadge source={track.source} hasFile={track.fileConfirmed} />
+        <Badge variant="accent">Parallel Lives</Badge>
+        <Badge variant="accent">听结构</Badge>
+      </div>
+
+      <div className="flex gap-2">
+        <Button variant="outline" size="sm" onClick={onOpenParallelLives}>
+          Parallel Lives
+        </Button>
+        <Button variant="outline" size="sm" onClick={onOpenTeach}>
+          听结构
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Queue({
+  items,
+  currentTrackId,
+  onPlay,
+}: {
+  items: QueueItem[];
+  currentTrackId?: string;
+  onPlay: (track: Track) => void;
+}) {
+  return (
+    <div className="flex-1 min-w-0">
+      <h3 className="text-sm font-medium text-text-secondary mb-3">接下来</h3>
+      {items.length === 0 ? (
+        <div className="text-text-muted text-sm">队列为空，搜索并添加歌曲</div>
+      ) : (
+        <div className="space-y-1">
+          {items.slice(0, 10).map((item) => (
+            <TrackItem
+              key={item.id}
+              track={item.track}
+              isActive={item.track.id === currentTrackId}
+              onClick={() => onPlay(item.track)}
+              size="sm"
+            />
+          ))}
+          {items.length > 10 && (
+            <div className="text-text-muted text-sm py-2">
+              还有 {items.length - 10} 首
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SearchResults({
+  results,
+  isSearching,
+  query,
+  onPlay,
+  onAddToQueue,
+  openTeachStructure,
+}: {
+  results: SearchResult;
+  isSearching: boolean;
+  query: string;
+  onPlay: (track: Track) => void;
+  onAddToQueue: (track: Track) => void;
+  openTeachStructure: (track: Track) => void;
+}) {
+  if (isSearching) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <div className="animate-spin w-6 h-6 border-2 border-accent border-t-transparent rounded-full" />
+      </div>
+    );
+  }
+
+  if (results.tracks.length === 0) {
+    return (
+      <div className="py-12 text-center">
+        <p className="text-text-secondary mb-2">
+          没有找到「{query}」相关的结果
+        </p>
+        <p className="text-text-muted text-sm">
+          尝试其他关键词，或检查曲库来源设置
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <h3 className="text-sm font-medium text-text-secondary mb-3">
+        搜索结果 · {results.total} 首
+      </h3>
+      <div className="space-y-1">
+        {results.tracks.map((track) => (
+          <div
+            key={track.id}
+            className="group flex items-center gap-3 p-3 rounded-lg hover:bg-bg-hover transition-colors"
+          >
+            <Cover
+              src={track.coverUrl}
+              alt={track.title}
+              size="md"
+              title={track.title}
+            />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-text-primary truncate">{track.title}</div>
+              <div className="text-sm text-text-secondary truncate">{track.artist}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <SourceBadge source={track.source} hasFile={track.fileConfirmed} />
+            </div>
+            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <Button variant="ghost" size="sm" onClick={() => onPlay(track)}>
+                播放
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onAddToQueue(track)}>
+                添加
+              </Button>
+              {!track.fileConfirmed && (
+                <Button variant="ghost" size="sm" onClick={() => openTeachStructure(track)}>
+                  听结构
+                </Button>
+              )}
+              {track.fileConfirmed && (
+                <Button variant="ghost" size="sm" onClick={() => {}}>
+                  放到 A 盘练
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
