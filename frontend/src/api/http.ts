@@ -45,6 +45,7 @@ const NOT_READY_CODES = new Set([
 ]);
 
 const REL_LOGIN_CODES = new Set([
+  'UNAUTHENTICATED',
   'AUTH_SESSION_EXPIRED',
   'AUTH_NOT_LOGGED_IN',
   'AUTH_CREDENTIALS_MISSING',
@@ -70,6 +71,7 @@ export function statusForErrorCode(code: string | undefined): number | undefined
       return 501;
     case 'QUOTA_EXCEEDED':
       return 403;
+    case 'UNAUTHENTICATED':
     case 'AUTH_NOT_LOGGED_IN':
     case 'AUTH_CREDENTIALS_MISSING':
     case 'AUTH_CREDENTIALS_INVALID':
