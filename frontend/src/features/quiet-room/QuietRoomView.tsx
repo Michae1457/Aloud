@@ -214,7 +214,7 @@ function NowPlaying({
     !localFileRejected;
 
   return (
-    <div className="flex w-full min-w-0 items-start gap-12">
+    <div className="flex w-full min-w-0 items-end gap-[40px]">
       <div className="w-[352px] flex-shrink-0">
         <div
           className="overflow-hidden rounded-lg bg-bg-surface"
