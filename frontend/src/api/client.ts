@@ -24,6 +24,7 @@ import {
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
   OFFICIAL_PLAYBACK_NOT_READY,
+  OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
   QUOTA_EXCEEDED_NOTICE,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
@@ -444,7 +445,8 @@ export async function createApiClient(
       error.code === 'QUOTA_EXCEEDED' ||
       blob.includes('QUOTA_EXCEEDED') ||
       blob.includes('请求总量超限') ||
-      error.message.includes(QUOTA_EXCEEDED_NOTICE)
+      error.message.includes(QUOTA_EXCEEDED_NOTICE) ||
+      blob.toLowerCase().includes('quota exceeded')
     ) {
       officialQuotaStopped = true;
     }
@@ -1106,8 +1108,7 @@ export async function createApiClient(
           throw new ApiRequestError(503, {
             code: OFFICIAL_PLAYBACK_NOT_READY,
             message:
-              officialShellNotice(error) ||
-              '干净壳还没准备好。到设置里完成官方登录后再试一次。',
+              officialShellNotice(error) || OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
             recoveryAction: 'official-login',
           });
         }

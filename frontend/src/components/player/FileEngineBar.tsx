@@ -5,6 +5,7 @@ import { useAppStore } from '@/store/app';
 import { Cover } from '@/components/ui/Cover';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { PlayerBarNotice } from './PlayerBarNotice';
 
 export function FileEngineBar() {
   const deckA = useDecksStore((s) => s.deckA);
@@ -25,7 +26,9 @@ export function FileEngineBar() {
   };
 
   return (
-    <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center px-4 gap-4">
+    <div className="bg-bg-elevated border-t border-border-subtle">
+      <PlayerBarNotice />
+      <div className="h-20 flex items-center px-4 gap-4">
       <div className="flex items-center gap-3 flex-1 min-w-0">
         {activeTrack ? (
           <>
@@ -85,6 +88,7 @@ export function FileEngineBar() {
         >
           保存这次练习
         </Button>
+      </div>
       </div>
     </div>
   );

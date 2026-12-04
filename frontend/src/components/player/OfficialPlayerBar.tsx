@@ -11,6 +11,7 @@ import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { formatPlaybackTime } from '@/lib/formatTime';
+import { PlayerBarNotice } from './PlayerBarNotice';
 import { Waveform } from './Waveform';
 
 type ScrobbleSession = {
@@ -153,6 +154,7 @@ export function OfficialPlayerBar() {
   if (!state.currentTrack) {
     return (
       <div className="bg-bg-elevated border-t border-border-subtle">
+        <PlayerBarNotice />
         <div className="h-20 flex items-center justify-center">
           <span className="text-text-muted text-sm">选择一首歌开始播放</span>
         </div>
@@ -164,6 +166,7 @@ export function OfficialPlayerBar() {
 
   return (
     <div className="bg-bg-elevated border-t border-border-subtle">
+      <PlayerBarNotice />
       <div className="h-20 flex items-center px-4 gap-4">
         <div className="flex items-center gap-3 w-64 flex-shrink-0">
           <Cover

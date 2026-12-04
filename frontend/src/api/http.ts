@@ -26,18 +26,13 @@ export const LAYER_CONFLICT_NEXT_STEP =
  * One on-canvas line plus the next step — no dialog, no process names.
  */
 export const OFFICIAL_PLAYBACK_NOT_READY = 'PLAYBACK_HANDOFF_TARGET_NOT_READY';
-export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP =
-  '干净壳还没准备好。到设置里完成官方登录后再试一次。';
+export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP = '干净壳还没准备好。请再试一次。';
 
-/** Session expired — exact product copy. The bar offers 「重新登录」, not a dialog. */
+/** Auth is missing or no longer valid. The bar offers 「重新登录」, not a dialog. */
 export const LOGIN_EXPIRED_NOTICE = '登录已失效，重新登录后再用干净壳。';
 
-/**
- * Quota copy already returned by aloud-core when official requests must stop.
- * Do not paraphrase, and do not fall back to unofficial APIs.
- */
-export const QUOTA_EXCEEDED_NOTICE =
-  'Official API quota exceeded. Try later, or listen to imported local files.';
+/** Exact quota sentence from the engineering plan. Further official requests stop. */
+export const QUOTA_EXCEEDED_NOTICE = '额度用完，稍后再试，或改听已导入的文件。';
 
 export const OFFICIAL_ORIGINAL_ID_NEXT_STEP =
   '这首还没有官方曲目编号，暂时不能在干净壳播放。';
@@ -47,6 +42,10 @@ const NOT_READY_CODES = new Set([
   'PLAYBACK_SERVICE_UNAVAILABLE',
   'PLAYBACK_MPV_FAILED',
   'LAYER_OFFICIAL_ENGINE_UNAVAILABLE',
+]);
+
+const REL_LOGIN_CODES = new Set([
+  'AUTH_SESSION_EXPIRED',
   'AUTH_NOT_LOGGED_IN',
   'AUTH_CREDENTIALS_MISSING',
   'AUTH_CREDENTIALS_INVALID',
@@ -108,20 +107,23 @@ export type OfficialShellFeedback = {
 
 function isQuotaFailure(code: string, message: string): boolean {
   const blob = `${code}\n${message}`;
+  const lower = blob.toLowerCase();
   return (
     code === 'QUOTA_EXCEEDED' ||
     blob.includes('QUOTA_EXCEEDED') ||
-    blob.includes('请求总量超限') ||
-    message.includes(QUOTA_EXCEEDED_NOTICE)
+    message.includes('请求总量超限') ||
+    message.includes(QUOTA_EXCEEDED_NOTICE) ||
+    lower.includes('quota exceeded')
   );
 }
 
-function isLoginExpired(code: string, message: string): boolean {
-  return (
-    code === 'AUTH_SESSION_EXPIRED' ||
-    `${code}\n${message}`.includes('AUTH_SESSION_EXPIRED') ||
-    /session expired/i.test(message)
-  );
+function needsRelogin(code: string, message: string): boolean {
+  if (REL_LOGIN_CODES.has(code)) return true;
+  const blob = `${code}\n${message}`;
+  for (const authCode of REL_LOGIN_CODES) {
+    if (blob.includes(authCode)) return true;
+  }
+  return /session expired/i.test(message) || message.includes(LOGIN_EXPIRED_NOTICE);
 }
 
 /**
@@ -140,7 +142,7 @@ export function officialShellFeedback(error: unknown): OfficialShellFeedback | n
   if (blob.includes('originalId is required')) {
     return { message: OFFICIAL_ORIGINAL_ID_NEXT_STEP };
   }
-  if (isLoginExpired(error.code, error.message)) {
+  if (needsRelogin(error.code, error.message)) {
     return { message: LOGIN_EXPIRED_NOTICE, action: 'relogin' };
   }
   if (
