@@ -20,6 +20,8 @@ tracing = { workspace = true }
 symphonia = { workspace = true }
 futures = { workspace = true }
 sha2 = "0.10"
+# Apache-2.0 output only. Pitch lock stays the in-crate overlap-add stretcher.
+cpal = "=0.16.0"
 
 [dev-dependencies]
 tempfile = { workspace = true }

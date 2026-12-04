@@ -1,0 +1,8 @@
+prefix=${pcfiledir}
+libdir=${prefix}/lib
+
+Name: alsa
+Description: ALSA runtime library for hosts without libasound2-dev
+Version: 1.2.11
+Libs: -L${libdir} -lasound
+Cflags:

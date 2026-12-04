@@ -9,11 +9,12 @@ use crate::audio::{
 };
 use crate::db::Store;
 use crate::error::EngineError;
+use crate::output::{AudioPreference, OutputInfo, OutputSlot, Pull, BACKEND_NULL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, Mutex};
@@ -59,6 +60,8 @@ pub struct EngineOptions {
     pub core_base: Option<String>,
     pub devices: DeviceProfile,
     pub clock: bool,
+    /// `Auto` opens the default output device when the file layer is current.
+    pub audio: AudioPreference,
 }
 
 impl Default for EngineOptions {
@@ -68,6 +71,7 @@ impl Default for EngineOptions {
             core_base: None,
             devices: DeviceProfile::default(),
             clock: false,
+            audio: AudioPreference::Auto,
         }
     }
 }
@@ -582,6 +586,14 @@ struct Live {
     levels: LevelView,
     ffmpeg: String,
     progress: Progress,
+    /// Real backend name. `"null"` until a device or the capture clock is open.
+    audio_backend: String,
+    device_open: bool,
+    /// The output callback is the transport clock, so the 20 ms tick must not render.
+    output_drives_clock: bool,
+    /// Route width we last tried to open (2 split, 4 phones).
+    output_channels: u16,
+    output_attempted: bool,
 }
 
 struct Prepared {
@@ -593,7 +605,10 @@ struct Prepared {
 
 pub struct FileEngine {
     store: Store,
-    live: Mutex<Live>,
+    live: Arc<Mutex<Live>>,
+    output: StdMutex<OutputSlot>,
+    /// Serializes device open/close so two callers cannot start two streams.
+    align_mu: Mutex<()>,
     events: broadcast::Sender<String>,
     opts: EngineOptions,
     db_path: PathBuf,
@@ -629,10 +644,17 @@ impl FileEngine {
             },
             ffmpeg: probe_ffmpeg(),
             progress,
+            audio_backend: BACKEND_NULL.into(),
+            device_open: false,
+            output_drives_clock: false,
+            output_channels: 0,
+            output_attempted: false,
         };
         Ok(Arc::new(Self {
             store,
-            live: Mutex::new(live),
+            live: Arc::new(Mutex::new(live)),
+            output: StdMutex::new(OutputSlot::closed()),
+            align_mu: Mutex::new(()),
             events,
             opts,
             db_path: path.to_path_buf(),
@@ -640,6 +662,7 @@ impl FileEngine {
     }
 
     pub async fn shutdown(&self) {
+        self.stop_output();
         self.store.close().await;
     }
 
@@ -744,11 +767,11 @@ impl FileEngine {
                     }
                 }
             }
-            let state = view(&live);
-            drop(live);
-            self.dispatch_scrobbles(scrobbles).await;
-            Ok(state)
         }
+        self.align_output().await;
+        let state = self.state().await;
+        self.dispatch_scrobbles(scrobbles).await;
+        Ok(state)
     }
 
     pub async fn session(&self, id: &str) -> Result<EngineState, EngineError> {
@@ -774,7 +797,7 @@ impl FileEngine {
 
     pub async fn preserve(&self, id: &str) -> Result<EngineState, EngineError> {
         let mut scrobbles = Vec::new();
-        let state = {
+        {
             let mut live = self.live.lock().await;
             let session = current_mut(&mut live, id)?;
             for deck in &mut session.decks {
@@ -798,8 +821,9 @@ impl FileEngine {
             live.gate.ready = false;
             debug_assert!(live.gate.exclusive());
             save_session(&self.store, live.session.as_ref().unwrap()).await?;
-            view(&live)
-        };
+        }
+        self.align_output().await;
+        let state = self.state().await;
         self.dispatch_scrobbles(scrobbles).await;
         Ok(state)
     }
@@ -832,12 +856,14 @@ impl FileEngine {
         debug_assert!(live.gate.exclusive());
         save_session(&self.store, live.session.as_ref().unwrap()).await?;
         self.publish("engine.ready", json!({ "sessionId": id, "restored": true }));
-        Ok(view(&live))
+        drop(live);
+        self.align_output().await;
+        Ok(self.state().await)
     }
 
     pub async fn end_session(&self, id: &str) -> Result<EngineState, EngineError> {
         let mut scrobbles = Vec::new();
-        let state = {
+        {
             let mut live = self.live.lock().await;
             let session = current_mut(&mut live, id)?;
             scrobbles.extend(end_plays(session));
@@ -847,8 +873,9 @@ impl FileEngine {
             save_session(&self.store, live.session.as_ref().unwrap()).await?;
             live.session = None;
             live.gate = Gate::idle();
-            view(&live)
-        };
+        }
+        self.align_output().await;
+        let state = self.state().await;
         self.dispatch_scrobbles(scrobbles).await;
         Ok(state)
     }
@@ -973,7 +1000,9 @@ impl FileEngine {
             "engine.ready",
             json!({ "sessionId": live.session.as_ref().unwrap().id }),
         );
-        Ok(view(&live))
+        drop(live);
+        self.align_output().await;
+        Ok(self.state().await)
     }
 
     pub async fn handoff_to_official(
@@ -1004,7 +1033,7 @@ impl FileEngine {
             post_json(base, "/v1/playback/hand-off/to-official", &body).await?;
         }
         let mut scrobbles = Vec::new();
-        let state = {
+        {
             let mut live = self.live.lock().await;
             if let Some(id) = &req.session_id {
                 if live.session.as_ref().map(|s| &s.id != id).unwrap_or(true) {
@@ -1038,8 +1067,9 @@ impl FileEngine {
                 save_session(&self.store, session).await?;
             }
             self.publish("engineSwitching", json!({ "to": "official" }));
-            view(&live)
-        };
+        }
+        self.align_output().await;
+        let state = self.state().await;
         self.dispatch_scrobbles(scrobbles).await;
         Ok(state)
     }
@@ -1123,7 +1153,7 @@ impl FileEngine {
 
     pub async fn control(&self, op: ControlOp) -> Result<EngineState, EngineError> {
         let mut scrobbles = Vec::new();
-        let state = {
+        let mut state = {
             let mut live = self.live.lock().await;
             if !live.gate.file_transport {
                 return Err(EngineError::conflict("文件引擎现在不接受播控。"));
@@ -1177,6 +1207,12 @@ impl FileEngine {
             view(&live)
         };
         self.dispatch_scrobbles(scrobbles).await;
+        if matches!(op, ControlOp::Split { .. }) {
+            self.align_output().await;
+            let fresh = self.state().await;
+            state.audio_backend = fresh.audio_backend;
+            state.audio_device_open = fresh.audio_device_open;
+        }
         self.publish(
             "engine.state",
             serde_json::to_value(&state).unwrap_or(json!({})),
@@ -1184,14 +1220,137 @@ impl FileEngine {
         Ok(state)
     }
 
+    /// Samples written by [`AudioPreference::Capture`]. Empty for a real device or the null clock.
+    pub fn captured_output(&self) -> Vec<f32> {
+        self.lock_output().copy_samples()
+    }
+
+    pub fn clear_captured_output(&self) {
+        self.lock_output().clear_samples();
+    }
+
     pub async fn render(&self, frames: usize) -> Vec<f32> {
         let mut live = self.live.lock().await;
         render_live(&mut live, frames)
     }
 
-    pub async fn tick_20ms(&self) {
+    fn lock_output(&self) -> std::sync::MutexGuard<'_, OutputSlot> {
+        self.output.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn stop_output(&self) {
+        self.lock_output().stop();
+    }
+
+    async fn mark_output_closed(&self) {
         let mut live = self.live.lock().await;
-        if live.gate.file_sounding {
+        live.device_open = false;
+        live.output_drives_clock = false;
+        live.audio_backend = BACKEND_NULL.into();
+        live.output_channels = 0;
+        live.output_attempted = false;
+    }
+
+    fn start_output(&self, src_channels: usize) -> Result<OutputInfo, String> {
+        let pull = engine_pull(Arc::clone(&self.live), src_channels);
+        let mut slot = self.lock_output();
+        match self.opts.audio {
+            AudioPreference::Null => Err("空后端".into()),
+            AudioPreference::Capture => {
+                slot.open_capture(src_channels, pull)?;
+                Ok(slot.info())
+            }
+            AudioPreference::Auto => {
+                slot.open_device(src_channels as u16, pull)?;
+                Ok(slot.info())
+            }
+        }
+    }
+
+    async fn output_decision(&self) -> OutputDecision {
+        let live = self.live.lock().await;
+        let want = live.gate.layer == "file"
+            && live.gate.audio_open
+            && self.opts.audio != AudioPreference::Null;
+        let src_channels = route_channels(&live);
+        let slot_open = self.lock_output().is_open();
+        let width = src_channels as u16;
+        let same = slot_open && live.device_open && live.output_channels == width;
+        let failed_this_width = live.output_attempted
+            && !live.device_open
+            && !slot_open
+            && live.output_channels == width;
+        if !want {
+            if slot_open || live.device_open {
+                OutputDecision::Close
+            } else {
+                OutputDecision::Keep
+            }
+        } else if same || failed_this_width {
+            OutputDecision::Keep
+        } else {
+            OutputDecision::Open { src_channels }
+        }
+    }
+
+    async fn align_output(&self) {
+        let _align = self.align_mu.lock().await;
+        match self.output_decision().await {
+            OutputDecision::Keep => {}
+            OutputDecision::Close => {
+                self.stop_output();
+                self.mark_output_closed().await;
+            }
+            OutputDecision::Open { src_channels } => {
+                let opened = self.start_output(src_channels);
+                let mut live = self.live.lock().await;
+                let still = live.gate.layer == "file"
+                    && live.gate.audio_open
+                    && self.opts.audio != AudioPreference::Null;
+                if !still {
+                    drop(live);
+                    self.stop_output();
+                    self.mark_output_closed().await;
+                    return;
+                }
+                match opened {
+                    Ok(info) => {
+                        live.device_open = true;
+                        live.output_drives_clock = true;
+                        live.audio_backend = info.backend;
+                        live.output_channels = info.route_channels;
+                        live.output_attempted = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!("打不开本机输出设备，先用空后端继续：{err}");
+                        drop(live);
+                        self.stop_output();
+                        let mut live = self.live.lock().await;
+                        live.device_open = false;
+                        live.output_drives_clock = false;
+                        live.audio_backend = BACKEND_NULL.into();
+                        live.output_channels = src_channels as u16;
+                        live.output_attempted = true;
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn tick_20ms(&self) {
+        self.align_output().await;
+        let mut live = self.live.lock().await;
+        let scratch = live
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .decks
+                    .iter()
+                    .any(|deck| deck.scratch_left.abs() > 1e-4)
+            })
+            .unwrap_or(false);
+        if !live.output_drives_clock && (live.gate.file_sounding || scratch) {
             let _ = render_live(&mut live, SAMPLE_RATE as usize / 50);
         }
         if live.gate.file_transport || live.gate.layer == "file" {
@@ -1686,6 +1845,60 @@ fn take_file_layer(gate: &mut Gate) {
     gate.ready = true;
 }
 
+enum OutputDecision {
+    Keep,
+    Close,
+    Open { src_channels: usize },
+}
+
+fn route_channels(live: &Live) -> usize {
+    match route_of(live).0 {
+        OutputRoute::SplitLr => 2,
+        OutputRoute::MainAndPhones => 4,
+    }
+}
+
+fn should_render(live: &Live) -> bool {
+    if live.gate.layer != "file" || !live.gate.file_transport || !live.gate.audio_open {
+        return false;
+    }
+    if live.gate.file_sounding {
+        return true;
+    }
+    live.session
+        .as_ref()
+        .map(|session| {
+            session
+                .decks
+                .iter()
+                .any(|deck| deck.scratch_left.abs() > 1e-4)
+        })
+        .unwrap_or(false)
+}
+
+fn engine_pull(live: Arc<Mutex<Live>>, src_channels: usize) -> impl FnMut(usize) -> Pull + Send {
+    let src_channels = src_channels.max(1);
+    move |frames: usize| {
+        let frames = frames.max(1);
+        let Ok(mut live) = live.try_lock() else {
+            return Pull::Busy;
+        };
+        if !should_render(&live) {
+            return Pull::Idle;
+        }
+        let rendered = render_live(&mut live, frames);
+        let need = frames * src_channels;
+        if rendered.len() == need {
+            Pull::Block(rendered)
+        } else {
+            let mut out = vec![0.0f32; need];
+            let n = need.min(rendered.len());
+            out[..n].copy_from_slice(&rendered[..n]);
+            Pull::Block(out)
+        }
+    }
+}
+
 fn refresh_sound(live: &mut Live) {
     if live.gate.layer != "file" || !live.gate.file_transport {
         live.gate.file_sounding = false;
@@ -2165,8 +2378,8 @@ fn view(live: &Live) -> EngineState {
     EngineState {
         started: session.is_some() && live.gate.layer == "file",
         engine_running: live.gate.audio_open && live.gate.layer == "file",
-        audio_device_open: live.gate.audio_open,
-        audio_backend: "null".into(),
+        audio_device_open: live.device_open,
+        audio_backend: live.audio_backend.clone(),
         buffer_ms: BUFFER_MS,
         sample_rate: SAMPLE_RATE,
         decoder: "symphonia+ffmpeg".into(),
@@ -2617,9 +2830,16 @@ fn url_encode(value: &str) -> String {
 
 /// Split request is stored on the engine so the route follows the device profile.
 pub async fn set_devices(engine: &FileEngine, devices: DeviceProfile, split: Option<bool>) {
-    let mut live = engine.live.lock().await;
-    live.devices = devices;
-    live.split_request = split;
+    {
+        let mut live = engine.live.lock().await;
+        live.devices = devices;
+        live.split_request = split;
+        let channels = route_channels(&live) as u16;
+        if live.output_channels != channels {
+            live.output_attempted = false;
+        }
+    }
+    engine.align_output().await;
 }
 
 pub async fn route_name(engine: &FileEngine) -> (String, bool, bool) {
