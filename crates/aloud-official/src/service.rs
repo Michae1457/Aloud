@@ -1,7 +1,8 @@
 //! Official service - unified access to NetEase features via ncm-cli.
 //!
-//! Login, official play controls, and catalog search are wired through ncm-cli + mpv.
-//! Seek / official-import stay unconnected.
+//! Login, official play controls, catalog search, playlists, daily recommend,
+//! lyrics, seek, previous/next, and queue are wired through ncm-cli + mpv.
+//! Official-import stays unconnected.
 
 use crate::auth::AuthService;
 use crate::credentials::{CredentialStore, KeychainProbeResult};
@@ -10,7 +11,8 @@ use crate::mpv::mpv_available;
 use crate::ncm_cli::NcmCli;
 use crate::player::OfficialPlayer;
 use aloud_types::{
-    ApiError, CatalogSearchResponse, ErrorCode, OfficialTrack, QuotaStatus,
+    ApiError, CatalogSearchResponse, DailyRecommendResponse, ErrorCode, OfficialTrack,
+    PlaylistListResponse, PlaylistTracksResponse, QuotaStatus, TrackLyricsResponse,
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -303,6 +305,113 @@ impl OfficialService {
     /// Get track info by original (numeric) ID.
     pub async fn get_track_by_original_id(&self, original_id: i64) -> Result<OfficialTrack, ApiError> {
         self.get_track(&original_id.to_string()).await
+    }
+
+    /// List user-created + user-collected playlists via ncm-cli (cached).
+    pub async fn list_playlists(&self) -> Result<PlaylistListResponse, ApiError> {
+        self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
+
+        if let Some(cached) = self.gateway.get_cached_playlist_list().await {
+            return Ok(cached);
+        }
+
+        let cli = self.require_cli().await?;
+        self.gateway.throttle_cli().await;
+        let mut playlists = match cli.playlist_created().await {
+            Ok(p) => p,
+            Err(e) => return Err(self.map_cli_catalog_error(e).await),
+        };
+        self.gateway.throttle_cli().await;
+        match cli.playlist_collected().await {
+            Ok(mut collected) => playlists.append(&mut collected),
+            Err(e) => return Err(self.map_cli_catalog_error(e).await),
+        }
+
+        let response = PlaylistListResponse { playlists };
+        self.gateway.put_playlist_list(response.clone()).await;
+        Ok(response)
+    }
+
+    /// Playlist tracks via `ncm-cli playlist tracks` (playability marked; cached).
+    pub async fn playlist_tracks(
+        &self,
+        playlist_id: &str,
+    ) -> Result<PlaylistTracksResponse, ApiError> {
+        self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
+
+        let id = playlist_id.trim();
+        if id.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::CatalogNoResults,
+                "Playlist id is required",
+            ));
+        }
+
+        if let Some(cached) = self.gateway.get_cached_playlist_tracks(id).await {
+            return Ok(cached);
+        }
+
+        let cli = self.require_cli().await?;
+        self.gateway.throttle_cli().await;
+        let tracks = match cli.playlist_tracks(id).await {
+            Ok(t) => t,
+            Err(e) => return Err(self.map_cli_catalog_error(e).await),
+        };
+        let response = PlaylistTracksResponse {
+            playlist_id: id.to_string(),
+            tracks,
+        };
+        self.gateway.put_playlist_tracks(response.clone()).await;
+        Ok(response)
+    }
+
+    /// Daily recommend via `ncm-cli recommend daily` (cached).
+    pub async fn daily_recommend(&self) -> Result<DailyRecommendResponse, ApiError> {
+        self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
+
+        if let Some(cached) = self.gateway.get_cached_daily().await {
+            return Ok(cached);
+        }
+
+        let cli = self.require_cli().await?;
+        self.gateway.throttle_cli().await;
+        let tracks = match cli.recommend_daily().await {
+            Ok(t) => t,
+            Err(e) => return Err(self.map_cli_catalog_error(e).await),
+        };
+        let response = DailyRecommendResponse { tracks };
+        self.gateway.put_daily(response.clone()).await;
+        Ok(response)
+    }
+
+    /// Lyrics via `ncm-cli song lyric --songId` (cached).
+    pub async fn track_lyrics(&self, official_id: &str) -> Result<TrackLyricsResponse, ApiError> {
+        self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
+
+        let id = official_id.trim();
+        if id.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::CatalogTrackNotFound,
+                "Track id is required for lyrics",
+            ));
+        }
+
+        if let Some(cached) = self.gateway.get_cached_lyrics(id).await {
+            return Ok(cached);
+        }
+
+        let cli = self.require_cli().await?;
+        self.gateway.throttle_cli().await;
+        let lyrics = match cli.song_lyric(id).await {
+            Ok(l) => l,
+            Err(e) => return Err(self.map_cli_catalog_error(e).await),
+        };
+        self.gateway.put_lyrics(lyrics.clone()).await;
+        Ok(lyrics)
     }
 
     /// Cached playability only (None = unknown / not searched yet).

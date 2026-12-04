@@ -3,7 +3,10 @@
 //! HARD CONSTRAINT: when quota is exceeded, stop further official requests and
 //! return `QUOTA_EXCEEDED`. Never fall back to unofficial APIs.
 
-use aloud_types::{CatalogSearchResponse, OfficialTrack, QuotaStatus};
+use aloud_types::{
+    CatalogSearchResponse, DailyRecommendResponse, OfficialTrack, PlaylistListResponse,
+    PlaylistTracksResponse, QuotaStatus, TrackLyricsResponse,
+};
 use chrono::{Duration as ChronoDuration, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,6 +17,9 @@ use tracing::{info, warn};
 const SEARCH_TTL: Duration = Duration::from_secs(60);
 const TRACK_TTL: Duration = Duration::from_secs(300);
 const PLAYABILITY_TTL: Duration = Duration::from_secs(300);
+const PLAYLIST_TTL: Duration = Duration::from_secs(120);
+const DAILY_TTL: Duration = Duration::from_secs(300);
+const LYRICS_TTL: Duration = Duration::from_secs(600);
 const MIN_CLI_GAP: Duration = Duration::from_millis(120);
 fn quota_cooldown() -> ChronoDuration {
     ChronoDuration::minutes(15)
@@ -30,6 +36,10 @@ pub struct OfficialGateway {
     search_cache: Mutex<HashMap<String, CacheEntry<CatalogSearchResponse>>>,
     track_cache: Mutex<HashMap<String, CacheEntry<OfficialTrack>>>,
     playability_cache: Mutex<HashMap<String, CacheEntry<(bool, Option<String>)>>>,
+    playlist_list_cache: Mutex<Option<CacheEntry<PlaylistListResponse>>>,
+    playlist_tracks_cache: Mutex<HashMap<String, CacheEntry<PlaylistTracksResponse>>>,
+    daily_cache: Mutex<Option<CacheEntry<DailyRecommendResponse>>>,
+    lyrics_cache: Mutex<HashMap<String, CacheEntry<TrackLyricsResponse>>>,
     /// In-flight search futures keyed by cache key.
     inflight_search: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<CatalogSearchResponse>>>>>,
     last_cli_call: Mutex<Option<Instant>>,
@@ -48,6 +58,10 @@ impl OfficialGateway {
             search_cache: Mutex::new(HashMap::new()),
             track_cache: Mutex::new(HashMap::new()),
             playability_cache: Mutex::new(HashMap::new()),
+            playlist_list_cache: Mutex::new(None),
+            playlist_tracks_cache: Mutex::new(HashMap::new()),
+            daily_cache: Mutex::new(None),
+            lyrics_cache: Mutex::new(HashMap::new()),
             inflight_search: Mutex::new(HashMap::new()),
             last_cli_call: Mutex::new(None),
             quota: RwLock::new(QuotaStatus::default()),
@@ -230,6 +244,93 @@ impl OfficialGateway {
             }
         }
         *last = Some(Instant::now());
+    }
+
+    pub async fn get_cached_playlist_list(&self) -> Option<PlaylistListResponse> {
+        let mut slot = self.playlist_list_cache.lock().await;
+        if let Some(entry) = slot.as_ref() {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.value.clone());
+            }
+        }
+        *slot = None;
+        None
+    }
+
+    pub async fn put_playlist_list(&self, value: PlaylistListResponse) {
+        *self.playlist_list_cache.lock().await = Some(CacheEntry {
+            value,
+            expires_at: Instant::now() + PLAYLIST_TTL,
+        });
+    }
+
+    pub async fn get_cached_playlist_tracks(
+        &self,
+        playlist_id: &str,
+    ) -> Option<PlaylistTracksResponse> {
+        let mut cache = self.playlist_tracks_cache.lock().await;
+        if let Some(entry) = cache.get(playlist_id) {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.value.clone());
+            }
+            cache.remove(playlist_id);
+        }
+        None
+    }
+
+    pub async fn put_playlist_tracks(&self, value: PlaylistTracksResponse) {
+        for track in &value.tracks {
+            self.put_track(track.clone()).await;
+        }
+        self.playlist_tracks_cache.lock().await.insert(
+            value.playlist_id.clone(),
+            CacheEntry {
+                value,
+                expires_at: Instant::now() + PLAYLIST_TTL,
+            },
+        );
+    }
+
+    pub async fn get_cached_daily(&self) -> Option<DailyRecommendResponse> {
+        let mut slot = self.daily_cache.lock().await;
+        if let Some(entry) = slot.as_ref() {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.value.clone());
+            }
+        }
+        *slot = None;
+        None
+    }
+
+    pub async fn put_daily(&self, value: DailyRecommendResponse) {
+        for track in &value.tracks {
+            self.put_track(track.clone()).await;
+        }
+        *self.daily_cache.lock().await = Some(CacheEntry {
+            value,
+            expires_at: Instant::now() + DAILY_TTL,
+        });
+    }
+
+    pub async fn get_cached_lyrics(&self, track_id: &str) -> Option<TrackLyricsResponse> {
+        let mut cache = self.lyrics_cache.lock().await;
+        if let Some(entry) = cache.get(track_id) {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.value.clone());
+            }
+            cache.remove(track_id);
+        }
+        None
+    }
+
+    pub async fn put_lyrics(&self, value: TrackLyricsResponse) {
+        self.lyrics_cache.lock().await.insert(
+            value.track_id.clone(),
+            CacheEntry {
+                value,
+                expires_at: Instant::now() + LYRICS_TTL,
+            },
+        );
     }
 }
 

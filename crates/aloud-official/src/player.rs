@@ -215,9 +215,92 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Seek — intentionally not hard-wired for official path.
-    pub async fn seek(&self, _position_ms: u64) -> Result<(), PlaybackError> {
-        Err(PlaybackError::SeekUnsupported)
+    /// Seek via official `ncm-cli seek <seconds>` (listed in `ncm-cli commands`).
+    pub async fn seek(&self, position_ms: u64) -> Result<(), PlaybackError> {
+        self.check_active_session()?;
+        let cli = self.require_cli().await?;
+        let seconds = position_ms as f64 / 1000.0;
+        cli.seek_seconds(seconds).await?;
+
+        let mut state = self.state.write().await;
+        state.position_ms = position_ms;
+        state.timestamp = Utc::now();
+        let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
+        Ok(())
+    }
+
+    /// Next track via `ncm-cli next`, skipping unplayable catalog entries.
+    pub async fn next(&self) -> Result<(), PlaybackError> {
+        self.skip_direction(1).await
+    }
+
+    /// Previous track via `ncm-cli prev`, skipping unplayable catalog entries.
+    pub async fn previous(&self) -> Result<(), PlaybackError> {
+        self.skip_direction(-1).await
+    }
+
+    async fn skip_direction(&self, direction: i32) -> Result<(), PlaybackError> {
+        self.check_active_session()?;
+        let cli = self.require_cli().await?;
+        const MAX_SKIPS: usize = 32;
+
+        for _ in 0..MAX_SKIPS {
+            if direction >= 0 {
+                cli.next().await?;
+            } else {
+                cli.prev().await?;
+            }
+            self.bump_queue_index(direction).await;
+
+            if let Ok(cli_state) = cli.player_state().await {
+                self.apply_cli_state(&cli_state).await;
+            }
+
+            if self.current_track_playable().await {
+                self.update_state(PlayState::Playing).await;
+                return Ok(());
+            }
+            debug!(
+                target: "aloud_official::player",
+                "skipping unplayable track after ncm-cli {}",
+                if direction >= 0 { "next" } else { "prev" }
+            );
+        }
+
+        Err(PlaybackError::TrackUnavailable(
+            "No playable track found while skipping official queue".into(),
+        ))
+    }
+
+    async fn current_track_playable(&self) -> bool {
+        let state = self.state.read().await;
+        match state.current_track.as_ref() {
+            Some(track) => track.playable,
+            None => true, // unknown — do not invent unplayable
+        }
+    }
+
+    async fn bump_queue_index(&self, direction: i32) {
+        let mut queue = self.queue.write().await;
+        if queue.items.is_empty() {
+            return;
+        }
+        let len = queue.items.len() as i32;
+        let cur = if queue.current_index < 0 {
+            0
+        } else {
+            queue.current_index
+        };
+        let next = (cur + direction).rem_euclid(len);
+        queue.current_index = next;
+        if let Some(item) = queue.items.get(next as usize) {
+            let mut state = self.state.write().await;
+            state.current_track = Some(item.track.clone());
+            state.duration_ms = item.track.duration_ms;
+            state.position_ms = 0;
+            state.timestamp = Utc::now();
+            let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
+        }
     }
 
     /// Set volume (0.0 – 1.0 → ncm-cli 0–100).
@@ -234,8 +317,32 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Add track to queue.
+    /// Add track to Aloud queue and sync into ncm-cli queue (playable only).
     pub async fn queue_add(&self, track: OfficialTrack) -> Result<(), PlaybackError> {
+        if !track.playable {
+            return Err(PlaybackError::TrackUnavailable(
+                track
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "Track is not playable on the official catalog".into()),
+            ));
+        }
+
+        if let Ok(cli) = self.require_cli().await {
+            if track.id.original_id != 0 {
+                // Best-effort sync so ncm-cli next/prev sees the same queue.
+                if let Err(e) = cli
+                    .queue_add_song(&track.id.encrypted_id, track.id.original_id)
+                    .await
+                {
+                    warn!(
+                        target: "aloud_official::player",
+                        "ncm-cli queue add failed (keeping Aloud queue): {e}"
+                    );
+                }
+            }
+        }
+
         let mut queue = self.queue.write().await;
 
         let item = QueueItem {
@@ -251,8 +358,36 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Clear queue.
+    /// Replace the entire official queue (playable tracks only).
+    ///
+    /// Returns `TrackUnavailable` when `tracks` is non-empty but none are playable.
+    /// An empty `tracks` list clears the queue.
+    pub async fn queue_replace(&self, tracks: Vec<OfficialTrack>) -> Result<(), PlaybackError> {
+        let input_len = tracks.len();
+        let playable: Vec<_> = tracks.into_iter().filter(|t| t.playable).collect();
+        if input_len > 0 && playable.is_empty() {
+            return Err(PlaybackError::TrackUnavailable(
+                "No playable tracks to place in the official queue".into(),
+            ));
+        }
+        self.queue_clear().await?;
+        for track in playable {
+            self.queue_add(track).await?;
+        }
+        Ok(())
+    }
+
+    /// Clear Aloud + ncm-cli queues.
     pub async fn queue_clear(&self) -> Result<(), PlaybackError> {
+        if let Ok(cli) = self.require_cli().await {
+            if let Err(e) = cli.queue_clear().await {
+                warn!(
+                    target: "aloud_official::player",
+                    "ncm-cli queue clear failed (clearing Aloud queue anyway): {e}"
+                );
+            }
+        }
+
         let mut queue = self.queue.write().await;
         queue.items.clear();
         queue.current_index = -1;
@@ -272,6 +407,13 @@ impl OfficialPlayer {
 
             for (i, item) in queue.items.iter_mut().enumerate() {
                 item.position = i;
+            }
+            if queue.current_index as usize >= queue.items.len() {
+                queue.current_index = if queue.items.is_empty() {
+                    -1
+                } else {
+                    queue.items.len() as i32 - 1
+                };
             }
         }
 
@@ -526,10 +668,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_seek_unsupported() {
+    async fn test_seek_requires_session() {
         let player = create_test_player();
         let result = player.seek(1000).await;
-        assert!(matches!(result, Err(PlaybackError::SeekUnsupported)));
+        assert!(matches!(result, Err(PlaybackError::NoSession)));
+    }
+
+    #[tokio::test]
+    async fn test_queue_replace_rejects_all_unplayable() {
+        let player = create_test_player();
+        let bad = OfficialTrack {
+            id: TrackId::new("c".repeat(32), 1),
+            title: "Nope".into(),
+            artist: "X".into(),
+            album: None,
+            duration_ms: 0,
+            cover_url: None,
+            playable: false,
+            unavailable_reason: Some("visible=false".into()),
+            aliases: None,
+        };
+        let err = player.queue_replace(vec![bad]).await.unwrap_err();
+        assert!(matches!(err, PlaybackError::TrackUnavailable(_)));
     }
 
     #[tokio::test]

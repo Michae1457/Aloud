@@ -35,13 +35,13 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Full dual-deck only via `/v1/engine/decks/:deck/load` with `fileId` (user-owned local / mounted-cloud assets).
 - `PlaybackRouter` mounts either `OfficialPlayerBar` or `FileEngineBar`, never both.
 - Commands are request-response; progress/state is subscribed on **two separate sockets** (Wesley confirmed — do not collapse): Hayden core root `/ws`, Wesley file-engine `/v1/ws` (+ `/v1/engine/state`).
-- Official seek + catalog search stay typed gaps until Hayden’s console check lands — on-canvas next-step only; no hard-wired `/v1/official-player/seek` or `/v1/catalog/search`.
+- Official catalog search / playlists / daily-recommend / lyrics are live via `/v1/catalog/*`. Official seek uses `ncm-cli seek` (listed in `ncm-cli commands`). No Quiet Room UI for these surfaces yet — thin client helpers only.
 
 ## Key `/v1` surfaces used
 
 ### Hayden (`aloud-core`) — clean shell
-- Official player (confirmed): `play` / `pause` / `resume` / `stop` / `volume` + `state` / `queue`
-- **Not hard-wired** (console check pending): `/v1/official-player/seek`, `/v1/catalog/search` — typed gaps + on-canvas next-step
+- Official player (confirmed): `play` / `pause` / `resume` / `stop` / `seek` / `volume` / `next` / `previous` + `state` / `queue` (GET|POST|DELETE, add/clear)
+- Catalog: `GET /v1/catalog/search?q=`, `GET /v1/catalog/tracks/:officialId` (+ `/lyrics`), `GET /v1/catalog/playlists`, `GET /v1/catalog/playlists/:id`, `GET /v1/catalog/daily-recommend`
 - Library import/assets/resolve/matches; playback layer + hand-off
 - Official-shell events: **root** `WS /ws` (not Wesley’s `/v1/ws` — different socket)
 - Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`

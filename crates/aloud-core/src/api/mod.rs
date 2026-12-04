@@ -42,15 +42,32 @@ fn v1_routes() -> Router<AppState> {
         .route("/catalog/search", get(catalog::search))
         .route("/catalog/track/:track_id", get(catalog::get_track))
         .route("/catalog/tracks/:official_id", get(catalog::get_tracks_by_id))
+        .route(
+            "/catalog/tracks/:official_id/lyrics",
+            get(catalog::get_track_lyrics),
+        )
+        .route("/catalog/playlists", get(catalog::list_playlists))
+        .route(
+            "/catalog/playlists/:playlist_id",
+            get(catalog::get_playlist_tracks),
+        )
+        .route("/catalog/daily-recommend", get(catalog::daily_recommend))
         // Official player
         .route("/official-player/play", post(official_player::play))
         .route("/official-player/pause", post(official_player::pause))
         .route("/official-player/resume", post(official_player::resume))
         .route("/official-player/stop", post(official_player::stop))
         .route("/official-player/seek", post(official_player::seek))
+        .route("/official-player/next", post(official_player::next))
+        .route("/official-player/previous", post(official_player::previous))
         .route("/official-player/volume", post(official_player::volume))
         .route("/official-player/state", get(official_player::state))
         .route("/official-player/queue", get(official_player::queue))
+        .route("/official-player/queue", post(official_player::queue_replace))
+        .route(
+            "/official-player/queue/:queue_id",
+            axum::routing::delete(official_player::queue_remove),
+        )
         .route("/official-player/queue/add", post(official_player::queue_add))
         .route("/official-player/queue/clear", post(official_player::queue_clear))
         // Library

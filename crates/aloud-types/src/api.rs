@@ -92,6 +92,71 @@ pub struct CatalogSearchResponse {
     pub has_more: bool,
 }
 
+/// How a playlist is associated with the logged-in user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OfficialPlaylistKind {
+    /// User-created playlist (`ncm-cli playlist created`).
+    Created,
+    /// User-collected / subscribed playlist (`ncm-cli playlist collected`).
+    Collected,
+}
+
+/// Official playlist summary (clean-shell catalog; not a local file import).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialPlaylist {
+    /// Playlist id as returned by ncm-cli (encrypted and/or numeric string).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Created vs collected.
+    pub kind: OfficialPlaylistKind,
+    /// Track count when provided by CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u32>,
+    /// Cover art URL when provided (never a stream URL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    /// Creator / owner display name when provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+}
+
+/// `GET /v1/catalog/playlists` — user created + collected playlists.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistListResponse {
+    pub playlists: Vec<OfficialPlaylist>,
+}
+
+/// `GET /v1/catalog/playlists/:id` — playlist tracks (playability marked).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistTracksResponse {
+    pub playlist_id: String,
+    pub tracks: Vec<super::OfficialTrack>,
+}
+
+/// `GET /v1/catalog/daily-recommend` — official daily recommend tracks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyRecommendResponse {
+    pub tracks: Vec<super::OfficialTrack>,
+}
+
+/// `GET /v1/catalog/tracks/:officialId/lyrics` — official lyrics for a track.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLyricsResponse {
+    pub track_id: String,
+    /// LRC / plain lyrics text from official CLI (may be empty string when none).
+    pub lyrics: String,
+    /// Translated lyrics when the CLI provides them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated_lyrics: Option<String>,
+}
+
 /// Get track by ID request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

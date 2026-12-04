@@ -162,6 +162,14 @@ pub struct VolumeRequest {
     pub volume: f32,
 }
 
+/// Replace the official queue in one shot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueReplaceRequest {
+    /// Tracks to place in the queue (unplayable entries are rejected / filtered).
+    pub tracks: Vec<OfficialTrack>,
+}
+
 /// Queue item for official player.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
