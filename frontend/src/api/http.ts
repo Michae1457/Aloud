@@ -50,6 +50,7 @@ const REL_LOGIN_CODES = new Set([
   'AUTH_NOT_LOGGED_IN',
   'AUTH_CREDENTIALS_MISSING',
   'AUTH_CREDENTIALS_INVALID',
+  'AUTH_REFRESH_FAILED',
 ]);
 
 /** Map aloud-core error codes onto the HTTP status the API actually uses. */
@@ -76,6 +77,7 @@ export function statusForErrorCode(code: string | undefined): number | undefined
     case 'AUTH_CREDENTIALS_MISSING':
     case 'AUTH_CREDENTIALS_INVALID':
     case 'AUTH_SESSION_EXPIRED':
+    case 'AUTH_REFRESH_FAILED':
       return 401;
     default:
       return undefined;

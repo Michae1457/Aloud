@@ -67,6 +67,8 @@ export function officialTrackToUi(
     filePath: extras?.filePath,
     bpm: extras?.bpm,
     key: extras?.key,
+    playable: extras?.playable ?? track.playable,
+    unavailableReason: extras?.unavailableReason ?? track.unavailableReason,
   };
 }
 

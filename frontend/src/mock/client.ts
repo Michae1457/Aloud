@@ -7,6 +7,7 @@ import type {
   EngineState,
   Track,
 } from '@/types';
+import type { OfficialTrackDto } from '@/api/contracts';
 import {
   ApiRequestError,
   OFFICIAL_IMPORT_NEXT_STEP,
@@ -208,6 +209,18 @@ class MockState {
 }
 
 const mockState = new MockState();
+let mockLoggedIn = true;
+
+function mockAuthStatus() {
+  return {
+    loggedIn: mockLoggedIn,
+    credentialsConfigured: true,
+    nickname: mockLoggedIn ? '预览' : undefined,
+    user: mockLoggedIn
+      ? { userId: 1, nickname: '预览', vipType: 0 }
+      : null,
+  };
+}
 
 function delay(ms: number = 50): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -222,10 +235,7 @@ export function createMockApiClient(): AloudApiClient {
       fileEngineReachable: async () => true,
     },
     auth: {
-      getStatus: async () => ({
-        loggedIn: false,
-        credentialsConfigured: true,
-      }),
+      getStatus: async () => mockAuthStatus(),
       startLogin: async () => ({
         state: 'qrPending' as const,
         qrDataUrl:
@@ -237,20 +247,18 @@ export function createMockApiClient(): AloudApiClient {
         expiresAt: new Date(Date.now() + 120_000).toISOString(),
         loginUrl: 'https://music.163.com',
       }),
-      waitLogin: async () => ({
-        state: 'qrPending' as const,
-        qrDataUrl:
-          'data:image/svg+xml,' +
-          encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#fff"/><text x="60" y="64" text-anchor="middle" font-size="12">mock QR</text></svg>'
-          ),
-        qrKey: 'mock-qr',
-        expiresAt: new Date(Date.now() + 120_000).toISOString(),
-        loginUrl: 'https://music.163.com',
-      }),
-      logout: async () => undefined,
+      waitLogin: async () => {
+        mockLoggedIn = true;
+        return {
+          state: 'success' as const,
+          user: { userId: 1, nickname: '预览', vipType: 0 },
+        };
+      },
+      logout: async () => {
+        mockLoggedIn = false;
+      },
       subscribeStatus: (callback) => {
-        void callback({ loggedIn: false, credentialsConfigured: true });
+        queueMicrotask(() => callback(mockAuthStatus()));
         return () => undefined;
       },
     },
@@ -326,9 +334,20 @@ export function createMockApiClient(): AloudApiClient {
       },
       next: async () => {
         await delay();
+        const upcoming = mockState.queue.find(
+          (item) => item.track.id !== mockState.playbackState.currentTrack?.id
+        );
+        if (!upcoming || upcoming.track.playable === false) return;
+        mockState.updatePlayback({
+          currentTrack: upcoming.track,
+          isPlaying: true,
+          position: 0,
+          duration: upcoming.track.duration,
+        });
       },
       previous: async () => {
         await delay();
+        mockState.updatePlayback({ position: 0, isPlaying: true });
       },
       setVolume: async (volume) => {
         await delay();
@@ -337,14 +356,13 @@ export function createMockApiClient(): AloudApiClient {
       playTrack: async (trackId) => {
         await delay();
         const track = MOCK_TRACKS.find(t => t.id === trackId);
-        if (track) {
-          mockState.updatePlayback({
-            currentTrack: track,
-            isPlaying: true,
-            position: 0,
-            duration: track.duration,
-          });
-        }
+        if (!track || track.playable === false) return;
+        mockState.updatePlayback({
+          currentTrack: track,
+          isPlaying: true,
+          position: 0,
+          duration: track.duration,
+        });
       },
       subscribeState: (callback) => mockState.subscribePlayback(callback),
     },
@@ -356,6 +374,12 @@ export function createMockApiClient(): AloudApiClient {
       addToQueue: async (trackId) => {
         await delay();
         const track = MOCK_TRACKS.find(t => t.id === trackId);
+        if (track?.playable === false) {
+          throw new ApiRequestError(403, {
+            code: 'PLAYBACK_TRACK_UNAVAILABLE',
+            message: track.unavailableReason || 'Track is not playable on the official catalog',
+          });
+        }
         if (track) {
           const newItem: QueueItem = {
             id: `queue-${Date.now()}`,
@@ -400,65 +424,140 @@ export function createMockApiClient(): AloudApiClient {
     search: {
       search: async (query, limit = 20) => {
         await delay(200);
+        if (!mockLoggedIn) {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_NOT_LOGGED_IN',
+            message: 'Please log in to access the official catalog',
+          });
+        }
         const q = query.toLowerCase();
+        if (q === 'quota') {
+          throw new ApiRequestError(403, {
+            code: 'QUOTA_EXCEEDED',
+            message: '额度用完，稍后再试，或改听已导入的文件。',
+          });
+        }
+        if (q === 'expired') {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_SESSION_EXPIRED',
+            message: 'Session expired',
+          });
+        }
         const filtered = MOCK_TRACKS.filter(
           t => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
-        );
+        ).map((track) => ({ ...track, playable: track.playable !== false }));
+        const unplayable: Track = {
+          id: 'track-unplayable',
+          title: '版权样本',
+          artist: '不可播',
+          album: '试听',
+          duration: 180,
+          source: 'netease',
+          hasFile: false,
+          fileConfirmed: false,
+          playable: false,
+          unavailableReason: '版权限制',
+        };
+        const tracks: Track[] = filtered.slice(0, limit);
+        if (tracks.length > 0 && (unplayable.title.includes(query) || q.length > 0)) {
+          tracks.push(unplayable);
+        }
         return {
-          tracks: filtered.slice(0, limit),
+          tracks,
           hasMore: filtered.length > limit,
-          total: filtered.length,
+          total: tracks.length,
         };
       },
       listPlaylists: async () => {
         await delay();
+        if (!mockLoggedIn) {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_NOT_LOGGED_IN',
+            message: 'Please log in to access the official catalog',
+          });
+        }
         return {
           playlists: [
             {
               id: 'mock-created-1',
-              name: 'Mock Created Playlist',
+              name: '夜窗',
               kind: 'created' as const,
               trackCount: MOCK_TRACKS.length,
+              creator: '预览',
             },
             {
               id: 'mock-collected-1',
-              name: 'Mock Collected Playlist',
+              name: '收藏的安静',
               kind: 'collected' as const,
               trackCount: 2,
+              creator: '陈予',
             },
           ],
         };
       },
       getPlaylistTracks: async (playlistId) => {
         await delay();
-        return {
-          playlistId,
-          tracks: MOCK_TRACKS.slice(0, 3).map((t) => ({
-            id: { encryptedId: t.id.padEnd(32, '0').slice(0, 32), originalId: 1 },
-            title: t.title,
-            artist: t.artist,
-            durationMs: t.duration * 1000,
-            playable: true,
-          })),
-        };
+        if (!mockLoggedIn) {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_NOT_LOGGED_IN',
+            message: 'Please log in to access the official catalog',
+          });
+        }
+        const tracks: OfficialTrackDto[] = MOCK_TRACKS.slice(0, 3).map((t, index) => ({
+          id: { encryptedId: t.id, originalId: index + 1 },
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          durationMs: t.duration * 1000,
+          playable: true,
+        }));
+        tracks.push({
+          id: { encryptedId: 'unplayabletrackid0000000000000000', originalId: 9 },
+          title: '版权样本',
+          artist: '不可播',
+          album: '试听',
+          durationMs: 180000,
+          playable: false,
+          unavailableReason: '版权限制',
+        });
+        return { playlistId, tracks };
       },
       dailyRecommend: async () => {
         await delay();
+        if (!mockLoggedIn) {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_NOT_LOGGED_IN',
+            message: 'Please log in to access the official catalog',
+          });
+        }
         return {
-          tracks: MOCK_TRACKS.slice(0, 5).map((t) => ({
-            id: { encryptedId: t.id.padEnd(32, '0').slice(0, 32), originalId: 1 },
+          tracks: MOCK_TRACKS.map((t, index) => ({
+            id: { encryptedId: t.id, originalId: index + 11 },
             title: t.title,
             artist: t.artist,
+            album: t.album,
             durationMs: t.duration * 1000,
-            playable: true,
+            playable: index !== 2,
+            unavailableReason: index === 2 ? '版权限制' : undefined,
           })),
         };
       },
       getLyrics: async (officialId) => {
         await delay();
+        if (!mockLoggedIn) {
+          throw new ApiRequestError(401, {
+            code: 'AUTH_NOT_LOGGED_IN',
+            message: 'Please log in to access the official catalog',
+          });
+        }
+        const lines = Array.from({ length: 18 }, (_, index) => {
+          const second = String(index * 4).padStart(2, '0');
+          return `[00:${second}.000] 北窗第 ${index + 1} 行`;
+        });
         return {
           trackId: officialId,
-          lyrics: '[00:00.000] mock lyrics\n[00:05.000] for testing',
+          lyrics: lines.join('\n'),
+          translatedLyrics: 'a north window\nstill open',
         };
       },
     },

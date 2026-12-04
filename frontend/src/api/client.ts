@@ -758,6 +758,15 @@ export async function createApiClient(
     },
     async playTrack(trackId, originalId) {
       if (!trackId) return;
+      const cached = trackCache.get(trackId);
+      if (cached?.playable === false) {
+        throw new ApiRequestError(403, {
+          code: 'PLAYBACK_TRACK_UNAVAILABLE',
+          message:
+            cached.unavailableReason ||
+            'Track is not playable on the official catalog',
+        });
+      }
       await assertOfficialPlayAllowed();
       await officialPlayerPost('play', officialPlayBody(trackId, originalId));
       await settleOfficialState();
@@ -817,6 +826,14 @@ export async function createApiClient(
         throw new ApiRequestError(404, {
           code: 'TRACK_NOT_FOUND',
           message: '找不到这首曲目的官方元数据，无法加入队列',
+        });
+      }
+      if (track.playable === false) {
+        throw new ApiRequestError(403, {
+          code: 'PLAYBACK_TRACK_UNAVAILABLE',
+          message:
+            track.unavailableReason ||
+            'Track is not playable on the official catalog',
         });
       }
       trackCache.set(trackId, track);
