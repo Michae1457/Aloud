@@ -11,6 +11,7 @@ import type {
   WaveformData,
   BeatGridData,
   EngineState,
+  Track,
 } from '@/types';
 
 export interface AloudApiClient {
@@ -21,6 +22,8 @@ export interface AloudApiClient {
   parallelLives: ParallelLivesApi;
   fileEngine: FileEngineApi;
   structure: StructureApi;
+  /** Hayden playback-layer hand-off (exclusive official ↔ file). */
+  playback: PlaybackApi;
 }
 
 export interface PlayerApi {
@@ -86,6 +89,14 @@ export interface FileEngineApi {
   subscribeEngineState(callback: (state: EngineState) => void): () => void;
 }
 
+/** Hand-off only through Hayden's playback layer — never stack both engines. */
+export interface PlaybackApi {
+  getLayer(): Promise<EngineState>;
+  handoffToFile(assetId: string, resumePositionMs?: number): Promise<void>;
+  handoffToOfficial(trackId: string, resumePositionMs?: number): Promise<void>;
+  subscribeLayer(callback: (state: EngineState) => void): () => void;
+}
+
 export interface StructureApi {
   getStructure(trackId: string): Promise<TrackStructure | null>;
   getPartners(trackId: string): Promise<PartnerTrack[]>;
@@ -94,16 +105,61 @@ export interface StructureApi {
   confirmFileMatch(trackId: string, filePath: string): Promise<void>;
 }
 
-const API_BASE = '/v1';
+interface ApiEnvelope<T> {
+  success: boolean;
+  data?: T;
+  error?: { code?: string; message?: string };
+}
+
+/** Hayden official-player state (camelCase JSON). */
+interface OfficialPlayerStateDto {
+  state: 'stopped' | 'playing' | 'paused' | 'buffering';
+  currentTrack?: OfficialTrackDto | null;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+}
+
+interface OfficialTrackDto {
+  id: { encryptedId: string; originalId: number } | string;
+  title: string;
+  artist: string;
+  album?: string;
+  durationMs: number;
+  coverUrl?: string;
+  playable?: boolean;
+}
+
+interface QueueStateDto {
+  items: Array<{
+    queueId: string;
+    track: OfficialTrackDto;
+    position: number;
+  }>;
+  currentIndex: number;
+}
+
+interface PlaybackLayerStateDto {
+  activeLayer: 'none' | 'official' | 'file';
+  handoffState: string;
+  officialAvailable: boolean;
+  fileAvailable: boolean;
+}
+
+interface CatalogSearchDto {
+  tracks: OfficialTrackDto[];
+  total: number;
+  hasMore: boolean;
+}
 
 class HttpClient {
   private baseUrl: string;
 
   constructor(baseUrl: string) {
-    this.baseUrl = baseUrl;
+    this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
-  async get<T>(path: string): Promise<T> {
+  async getRaw<T>(path: string): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`);
     if (!response.ok) {
       throw new Error(`API error: ${response.status}`);
@@ -111,16 +167,19 @@ class HttpClient {
     return response.json();
   }
 
-  async post<T>(path: string, body?: unknown): Promise<T> {
+  async postRaw<T>(path: string, body?: unknown): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (!response.ok) {
       throw new Error(`API error: ${response.status}`);
     }
-    return response.json();
+    // Some endpoints may return empty body
+    const text = await response.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
   }
 
   async delete(path: string): Promise<void> {
@@ -129,9 +188,77 @@ class HttpClient {
       throw new Error(`API error: ${response.status}`);
     }
   }
+
+  async get<T>(path: string): Promise<T> {
+    const envelope = await this.getRaw<ApiEnvelope<T>>(path);
+    return unwrap(envelope);
+  }
+
+  async post<T>(path: string, body?: unknown): Promise<T> {
+    const envelope = await this.postRaw<ApiEnvelope<T>>(path, body);
+    return unwrap(envelope);
+  }
 }
 
-export function createApiClient(baseUrl: string = API_BASE): AloudApiClient {
+function unwrap<T>(envelope: ApiEnvelope<T>): T {
+  if (!envelope.success) {
+    const msg = envelope.error?.message || envelope.error?.code || 'API request failed';
+    throw new Error(msg);
+  }
+  return envelope.data as T;
+}
+
+function trackIdOf(track: OfficialTrackDto): string {
+  if (typeof track.id === 'string') return track.id;
+  return track.id.encryptedId;
+}
+
+function mapOfficialTrack(track: OfficialTrackDto): Track {
+  return {
+    id: trackIdOf(track),
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    coverUrl: track.coverUrl,
+    duration: (track.durationMs || 0) / 1000,
+    source: 'netease',
+    hasFile: false,
+    fileConfirmed: false,
+  };
+}
+
+function mapOfficialState(dto: OfficialPlayerStateDto): PlaybackState {
+  return {
+    isPlaying: dto.state === 'playing' || dto.state === 'buffering',
+    currentTrack: dto.currentTrack ? mapOfficialTrack(dto.currentTrack) : null,
+    position: (dto.positionMs || 0) / 1000,
+    duration: (dto.durationMs || 0) / 1000,
+    volume: dto.volume ?? 1,
+  };
+}
+
+function mapLayerState(dto: PlaybackLayerStateDto): EngineState {
+  const active =
+    dto.activeLayer === 'file'
+      ? 'file'
+      : dto.activeLayer === 'official'
+        ? 'official'
+        : 'official';
+  return {
+    activeEngine: active,
+    switching: dto.handoffState !== 'idle' && dto.handoffState !== 'complete',
+    switchError: undefined,
+  };
+}
+
+/**
+ * HTTP client against Hayden's aloud-core `/v1` surface.
+ *
+ * Quiet Room / official shell → `/official-player/*` + `/catalog/*`
+ * Layer hand-off → `/playback/layer` + `/playback/hand-off/*`
+ * After Hours deck/mixer paths stay on Miles's UI contract; Wesley owns the file engine.
+ */
+export function createApiClient(baseUrl: string = 'http://127.0.0.1:19876/v1'): AloudApiClient {
   const http = new HttpClient(baseUrl);
   const subscriptions = new Map<string, Set<(data: unknown) => void>>();
 
@@ -145,70 +272,218 @@ export function createApiClient(baseUrl: string = API_BASE): AloudApiClient {
     };
   }
 
+  function publish(channel: string, data: unknown) {
+    subscriptions.get(channel)?.forEach((cb) => cb(data));
+  }
+
+  // Optional live updates from aloud-core WebSocket (degrades if unavailable).
+  if (typeof window !== 'undefined') {
+    try {
+      const root = baseUrl.replace(/\/v1\/?$/, '');
+      const wsUrl = root.replace(/^http/, 'ws') + '/ws';
+      const ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data));
+          const payload = msg.type === 'event' || msg.event ? msg : msg;
+          const inner = payload.data !== undefined && payload.event ? payload : payload;
+          // WsServerMessage::Event wraps WsEvent { event, data }
+          const envelope = inner.type === 'event' ? inner : inner;
+          const evt = envelope.event ? envelope : envelope.data;
+          const name = evt?.event ?? envelope?.event;
+          const data = evt?.data ?? envelope?.data;
+          if (name === 'official-player.state' && data) {
+            publish('player.state', mapOfficialState(data as OfficialPlayerStateDto));
+          }
+          if (name === 'playback.layer' && data) {
+            const engine = mapLayerState(data as PlaybackLayerStateDto);
+            publish('engine.state', engine);
+            publish('playback.layer', engine);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+    } catch {
+      // WebSocket optional
+    }
+  }
+
   return {
     player: {
-      getState: () => http.get('/player/state'),
-      play: () => http.post('/player/play'),
-      pause: () => http.post('/player/pause'),
-      stop: () => http.post('/player/stop'),
-      seek: (position) => http.post('/player/seek', { position }),
-      setVolume: (volume) => http.post('/player/volume', { volume }),
-      playTrack: (trackId) => http.post('/player/play-track', { trackId }),
+      getState: async () => mapOfficialState(await http.get<OfficialPlayerStateDto>('/official-player/state')),
+      // Resume current track; starting a new track uses playTrack.
+      play: async () => {
+        await http.post('/official-player/resume');
+      },
+      pause: async () => {
+        await http.post('/official-player/pause');
+      },
+      stop: async () => {
+        await http.post('/official-player/stop');
+      },
+      seek: async (position) => {
+        await http.post('/official-player/seek', { positionMs: Math.round(position * 1000) });
+      },
+      setVolume: async (volume) => {
+        await http.post('/official-player/volume', { volume });
+      },
+      playTrack: async (trackId) => {
+        await http.post('/official-player/play', { trackId });
+      },
       subscribeState: (callback) => subscribe('player.state', callback),
     },
     queue: {
-      getQueue: () => http.get('/queue'),
-      addToQueue: (trackId) => http.post('/queue/add', { trackId }),
-      removeFromQueue: (queueItemId) => http.delete(`/queue/${queueItemId}`),
-      clearQueue: () => http.delete('/queue'),
-      reorderQueue: (itemIds) => http.post('/queue/reorder', { itemIds }),
+      getQueue: async () => {
+        const state = await http.get<QueueStateDto>('/official-player/queue');
+        return (state.items || []).map((item) => ({
+          id: item.queueId,
+          track: mapOfficialTrack(item.track),
+          addedAt: Date.now(),
+        }));
+      },
+      // Queue add expects a full OfficialTrack on the server; trackId-only is Miles UI.
+      // Until Miles passes full metadata, this degrades with a clear error from core.
+      addToQueue: async (trackId) => {
+        await http.post('/official-player/queue/add', {
+          id: { encryptedId: trackId, originalId: 0 },
+          title: '',
+          artist: '',
+          durationMs: 0,
+          playable: true,
+        });
+      },
+      removeFromQueue: async () => {
+        throw new Error('Queue item removal is not exposed on Hayden /v1/official-player yet');
+      },
+      clearQueue: async () => {
+        await http.post('/official-player/queue/clear');
+      },
+      reorderQueue: async () => {
+        throw new Error('Queue reorder is not exposed on Hayden /v1/official-player yet');
+      },
       subscribeQueue: (callback) => subscribe('queue', callback),
     },
     search: {
-      search: (query, limit = 20) => http.get(`/search?q=${encodeURIComponent(query)}&limit=${limit}`),
+      search: async (query, limit = 20) => {
+        try {
+          const result = await http.get<CatalogSearchDto>(
+            `/catalog/search?query=${encodeURIComponent(query)}&limit=${limit}`,
+          );
+          return {
+            tracks: (result.tracks || []).map(mapOfficialTrack),
+            hasMore: result.hasMore,
+            total: result.total,
+          };
+        } catch (error) {
+          // Official catalog degrades cleanly without AppID / console confirmation.
+          console.warn('[Aloud] catalog search unavailable:', error);
+          return { tracks: [], hasMore: false, total: 0 };
+        }
+      },
     },
     timeMachine: {
-      getHistory: (year, month) => http.get(`/time-machine/${year}/${month}`),
-      getDayDetail: (date) => http.get(`/time-machine/day/${date}`),
-      playTaste: (date) => http.post('/time-machine/play-taste', { date }),
+      // Nolan's aloud-listen — not Hayden. Keep UI contract paths for Miles/Nolan.
+      getHistory: (year, month) => http.getRaw(`/time-machine/${year}/${month}`),
+      getDayDetail: (date) => http.getRaw(`/time-machine/day/${date}`),
+      playTaste: (date) => http.postRaw('/time-machine/play-taste', { date }),
     },
     parallelLives: {
-      getVersions: (trackId) => http.get(`/parallel-lives/${trackId}`),
-      switchToVersion: (versionId) => http.post('/parallel-lives/switch', { versionId }),
-      previewVersion: (versionId) => http.post('/parallel-lives/preview', { versionId }),
+      getVersions: (trackId) => http.getRaw(`/parallel-lives/${trackId}`),
+      switchToVersion: async (versionId) => {
+        await http.postRaw('/parallel-lives/switch', { versionId });
+      },
+      previewVersion: async (versionId) => {
+        await http.postRaw('/parallel-lives/preview', { versionId });
+      },
     },
     fileEngine: {
-      getEngineState: () => http.get('/engine/state'),
-      switchEngine: (engine) => http.post('/engine/switch', { engine }),
-      getDeckState: (deck) => http.get(`/deck/${deck}/state`),
-      getMixerState: () => http.get('/mixer/state'),
-      loadToDeck: (deck, filePath) => http.post(`/deck/${deck}/load`, { filePath }),
-      unloadDeck: (deck) => http.post(`/deck/${deck}/unload`),
-      playDeck: (deck) => http.post(`/deck/${deck}/play`),
-      pauseDeck: (deck) => http.post(`/deck/${deck}/pause`),
-      seekDeck: (deck, position) => http.post(`/deck/${deck}/seek`, { position }),
-      setPitch: (deck, pitch) => http.post(`/deck/${deck}/pitch`, { pitch }),
-      setDeckVolume: (deck, volume) => http.post(`/deck/${deck}/volume`, { volume }),
-      setEq: (deck, band, value) => http.post(`/deck/${deck}/eq`, { band, value }),
-      setFilter: (deck, value) => http.post(`/deck/${deck}/filter`, { value }),
-      setCue: (deck, cueId, position) => http.post(`/deck/${deck}/cue`, { cueId, position }),
-      triggerCue: (deck, cueId) => http.post(`/deck/${deck}/trigger-cue`, { cueId }),
-      setCrossfader: (value) => http.post('/mixer/crossfader', { value }),
-      setMasterVolume: (value) => http.post('/mixer/master-volume', { value }),
-      setCueVolume: (value) => http.post('/mixer/cue-volume', { value }),
-      setCueMix: (value) => http.post('/mixer/cue-mix', { value }),
-      setSync: (deck, enabled) => http.post(`/deck/${deck}/sync`, { enabled }),
-      nudge: (deck, direction) => http.post(`/deck/${deck}/nudge`, { direction }),
+      // Engine exclusivity is Hayden's layer; deck/mixer traffic is Wesley's file engine.
+      getEngineState: async () => mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer')),
+      switchEngine: async (engine) => {
+        // View-level engine flip without a track/asset must not invent a hand-off.
+        // Callers with an asset/track id should use playback.handoffTo*.
+        const layer = mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer'));
+        if (layer.activeEngine !== engine && layer.switching) {
+          throw new Error('Playback hand-off already in progress');
+        }
+        publish('engine.state', { ...layer, activeEngine: engine });
+      },
+      getDeckState: (deck) => http.getRaw(`/deck/${deck}/state`),
+      getMixerState: () => http.getRaw('/mixer/state'),
+      loadToDeck: async (deck, filePath) => {
+        await http.postRaw(`/deck/${deck}/load`, { filePath });
+      },
+      unloadDeck: async (deck) => {
+        await http.postRaw(`/deck/${deck}/unload`);
+      },
+      playDeck: async (deck) => {
+        await http.postRaw(`/deck/${deck}/play`);
+      },
+      pauseDeck: async (deck) => {
+        await http.postRaw(`/deck/${deck}/pause`);
+      },
+      seekDeck: async (deck, position) => {
+        await http.postRaw(`/deck/${deck}/seek`, { position });
+      },
+      setPitch: async (deck, pitch) => {
+        await http.postRaw(`/deck/${deck}/pitch`, { pitch });
+      },
+      setDeckVolume: async (deck, volume) => {
+        await http.postRaw(`/deck/${deck}/volume`, { volume });
+      },
+      setEq: async (deck, band, value) => {
+        await http.postRaw(`/deck/${deck}/eq`, { band, value });
+      },
+      setFilter: async (deck, value) => {
+        await http.postRaw(`/deck/${deck}/filter`, { value });
+      },
+      setCue: async (deck, cueId, position) => {
+        await http.postRaw(`/deck/${deck}/cue`, { cueId, position });
+      },
+      triggerCue: async (deck, cueId) => {
+        await http.postRaw(`/deck/${deck}/trigger-cue`, { cueId });
+      },
+      setCrossfader: async (value) => {
+        await http.postRaw('/mixer/crossfader', { value });
+      },
+      setMasterVolume: async (value) => {
+        await http.postRaw('/mixer/master-volume', { value });
+      },
+      setCueVolume: async (value) => {
+        await http.postRaw('/mixer/cue-volume', { value });
+      },
+      setCueMix: async (value) => {
+        await http.postRaw('/mixer/cue-mix', { value });
+      },
+      setSync: async (deck, enabled) => {
+        await http.postRaw(`/deck/${deck}/sync`, { enabled });
+      },
+      nudge: async (deck, direction) => {
+        await http.postRaw(`/deck/${deck}/nudge`, { direction });
+      },
       subscribeDeckState: (deck, callback) => subscribe(`deck.${deck}.state`, callback),
       subscribeMixerState: (callback) => subscribe('mixer.state', callback),
       subscribeEngineState: (callback) => subscribe('engine.state', callback),
     },
+    playback: {
+      getLayer: async () => mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer')),
+      handoffToFile: async (assetId, resumePositionMs = 0) => {
+        await http.post('/playback/hand-off/to-file', { assetId, resumePositionMs });
+      },
+      handoffToOfficial: async (trackId, resumePositionMs = 0) => {
+        await http.post('/playback/hand-off/to-official', { trackId, resumePositionMs });
+      },
+      subscribeLayer: (callback) => subscribe('playback.layer', callback),
+    },
     structure: {
-      getStructure: (trackId) => http.get(`/structure/${trackId}`),
-      getPartners: (trackId) => http.get(`/structure/${trackId}/partners`),
-      getWaveform: (trackId) => http.get(`/waveform/${trackId}`),
-      getBeatGrid: (trackId) => http.get(`/beatgrid/${trackId}`),
-      confirmFileMatch: (trackId, filePath) => http.post('/structure/confirm-file', { trackId, filePath }),
+      getStructure: (trackId) => http.getRaw(`/structure/${trackId}`),
+      getPartners: (trackId) => http.getRaw(`/structure/${trackId}/partners`),
+      getWaveform: (trackId) => http.getRaw(`/waveform/${trackId}`),
+      getBeatGrid: (trackId) => http.getRaw(`/beatgrid/${trackId}`),
+      confirmFileMatch: async (trackId, filePath) => {
+        await http.postRaw('/structure/confirm-file', { trackId, filePath });
+      },
     },
   };
 }

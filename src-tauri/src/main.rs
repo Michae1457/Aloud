@@ -52,6 +52,10 @@ async fn main() {
             commands::start_core,
             commands::stop_core,
             commands::get_core_url,
+            commands::playback_layer,
+            commands::handoff_to_file,
+            commands::handoff_to_official,
+            commands::official_player,
             commands::pick_files,
             commands::pick_folder,
         ])

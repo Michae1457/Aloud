@@ -7,9 +7,19 @@ members = [
     "crates/aloud-library",
     "crates/aloud-playback",
     "crates/aloud-file-engine",
+    "src-tauri",
 ]
-# Tauri shell excluded from default workspace — needs webkit2gtk, which this
-# environment does not have. Build separately: cd src-tauri && cargo build
+# Default build/test skips the Tauri shell (needs webkit2gtk on Linux).
+# Build the shell separately: cd src-tauri && cargo build
+# Or: cargo test --workspace --exclude aloud
+default-members = [
+    "crates/aloud-core",
+    "crates/aloud-types",
+    "crates/aloud-official",
+    "crates/aloud-library",
+    "crates/aloud-playback",
+    "crates/aloud-file-engine",
+]
 
 [workspace.package]
 version = "0.1.0"

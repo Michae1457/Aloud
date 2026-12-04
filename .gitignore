@@ -2,6 +2,11 @@
 /target
 src-tauri/target
 
+# Frontend / Tauri static export
+frontend/out
+frontend/.next
+frontend/node_modules
+
 # Secrets — never commit AppID, PrivateKey, tokens, or env files
 .env
 .env.*
@@ -12,3 +17,4 @@ credentials.json
 # OS / editor
 .DS_Store
 *.rs.bk
+

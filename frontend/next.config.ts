@@ -1,9 +1,10 @@
 import type { NextConfig } from "next";
 
+// Static export for Tauri `frontendDist` (`../frontend/out`).
+// Next 16 disallows cacheComponents/partialPrefetching with `output: "export"`.
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  output: "export",
+  images: { unoptimized: true },
   turbopack: {
     rules: {
       "*.css": {

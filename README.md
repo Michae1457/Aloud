@@ -4,29 +4,48 @@ Team repository: [github.com/Michae1457/Aloud](https://github.com/Michae1457/Alo
 
 Personal music practice companion. The app UI lives in `frontend/` (Next.js). Hayden's playback and library backend lives in the Rust workspace below and speaks HTTP + WebSocket on `127.0.0.1:19876`.
 
-**Rust 1.85+** is required (`rust-toolchain.toml` pins channel `1.85`). The previous recovery run stopped on Rust 1.83 before this code was pushed.
+**Rust 1.85+** is required (`rust-toolchain.toml` pins channel `1.85`).
 
 ## Layout
 
 ```
-├── frontend/                 # App UI (already on main). Do not replace this with a second UI.
-├── Cargo.toml                # Rust workspace. src-tauri is not a default member.
+├── frontend/                 # App UI (Miles). Do not replace this with a second UI.
+├── Cargo.toml                # Rust workspace. src-tauri is a member but not a default-member.
 ├── rust-toolchain.toml       # channel = "1.85"
 ├── crates/
 │   ├── aloud-types/          # Shared types, error codes, API structs
 │   ├── aloud-library/        # Local asset index (SQLite), import, metadata, match
 │   ├── aloud-official/       # NetEase official path: keychain, Open Platform, mpv
 │   ├── aloud-playback/       # Playback layer + hand-off. Stubs for file engine and listen
+│   ├── aloud-file-engine/    # Wesley. Dual-deck local-file practice engine
 │   └── aloud-core/           # HTTP + WebSocket server (`aloud-core` binary)
+├── aloud-listen/             # Nolan. Time Machine / Parallel Lives (Python)
 └── src-tauri/                # Desktop shell. Not in the default workspace (needs webkit2gtk).
 ```
 
-Reserved for other teammates and intentionally absent from this tree:
+## Desktop shell ↔ frontend (wired)
 
-- `crates/aloud-file-engine` — Wesley. Dual-deck playback of user-owned local files and OS-mounted cloud folders. `aloud-playback` only defines a `FileEngineClient` stub.
-- `aloud-listen/` — Nolan. Listen / scrobble service. `aloud-playback` only defines a `ListenServiceClient` stub.
+`src-tauri/tauri.conf.json` targets Miles's Next.js app:
 
-The recovered debug Vite app (`ui/`) is **not** in this repo. It was a developer UI for Hayden's APIs and would sit beside `frontend/` as a second app. `src-tauri/tauri.conf.json` still points `frontendDist` / `beforeDevCommand` at that omitted `ui/` (`http://localhost:5173`). It is not wired to `frontend/` (Next.js, port 3000). Bundle icons listed in that config are also not in the recovered tree.
+| Setting | Value |
+|---------|--------|
+| `devUrl` | `http://localhost:3000` (`frontend` `npm run dev` → `next dev`) |
+| `beforeDevCommand` | `cd frontend && npm run dev` |
+| `beforeBuildCommand` | `cd frontend && npm run build` |
+| `frontendDist` | `../frontend/out` (Next `output: "export"`) |
+
+Placeholder bundle icons live under `src-tauri/icons/` (replace with branded assets later).
+
+Tauri IPC bridge (no secrets):
+
+- `get_core_url` — discover in-process aloud-core
+- `playback_layer` / `handoff_to_file` / `handoff_to_official` — Hayden `/v1/playback/*`
+- `official_player` — Hayden `/v1/official-player/*`
+- `pick_files` / `pick_folder` — native pickers (opaque tokens only)
+
+The frontend HTTP client (when `NEXT_PUBLIC_USE_MOCK=false`) maps Quiet Room controls to those same Hayden routes. Layer hand-off is exclusive: official (SDK + mpv) and Wesley's file engine never stack. After Hours deck/mixer traffic stays on Miles's UI contract for Wesley; Time Machine / Parallel Lives stay on Nolan's `aloud-listen/`.
+
+**Compile note (this VM):** Rust **1.85.1** is installed. `Cargo.lock` pins a few Tauri transitive crates (`time` 0.3.36, `serde_with` 3.12, `plist` 1.7, `darling` 0.20.10) so resolution stays on the 1.85 toolchain. `cd src-tauri && cargo build` still **cannot succeed here**: Linux GTK/WebKit packages are missing (`gdk-3.0` / `webkit2gtk-4.1`). Default members (no Tauri) build and test: `cargo test`. Skip the shell with `cargo test --workspace --exclude aloud`.
 
 ## Hard constraints
 
@@ -36,15 +55,14 @@ The recovered debug Vite app (`ui/`) is **not** in this repo. It was a developer
 4. **The two playback layers never stack on the same output.** Hand-off goes through `/v1/playback/hand-off/*`. Streaming never enters the file engine.
 5. **Credentials stay in the OS keychain.** AppID, PrivateKey, and user tokens are never committed, logged, sent to the UI, or stored as plaintext in SQLite. This repo must not contain `.env` files or secrets.
 
-Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them.
+Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. This tree does **not** implement official-console verification, QR login, or signed-in real playback — those wait on the user.
 
 ## Requirements
 
-- Rust 1.85+ (`rust-toolchain.toml` requests channel `1.85`). Rust 1.83 cannot build this tree.
+- Rust 1.85+ (`rust-toolchain.toml` requests channel `1.85`).
+- Node.js 20+ for `frontend/`
 - mpv 0.34+ (0.40+ recommended) for official in-shell playback
-- Linux Tauri builds also need `webkit2gtk-4.1` and `libappindicator3`. `src-tauri` stays out of `[workspace].members` for that reason and was not compiled in the import.
-
-The recovered manifest pinned Tokio 1.35 and Axum 0.6 so an older toolchain might resolve. The server source calls Axum 0.7 `axum::serve`, and metadata uses Lofty 0.21 (`lofty::prelude` / `Probe`). The workspace now depends on Tokio 1.43+, Axum 0.7.9, and Lofty 0.21.1. `Cargo.lock` also holds older transitive crates (`encoding_rs` 0.8.35, ICU 2.1) because current crates.io releases of those crates require Rust 1.88.
+- Linux Tauri builds also need `webkit2gtk-4.1` and `libappindicator3`. `src-tauri` is a workspace member but omitted from `default-members` so plain `cargo test` skips it.
 
 ## Development
 
@@ -61,21 +79,23 @@ HTTP: `http://127.0.0.1:19876`. WebSocket: `ws://127.0.0.1:19876/ws`.
 
 Other env vars read by `aloud-core`: `ALOUD_DB_PATH`, `ALOUD_MPV_PATH`, `ALOUD_CORS_ENABLED`.
 
-`frontend/` runs on its own (`cd frontend && npm install && npm run dev`) and uses a mock API client unless `NEXT_PUBLIC_USE_MOCK=false`. See `frontend/README.md`. Its documented routes (`/v1/player/*`, `/v1/deck/*`, time machine) are the UI contract; Hayden's server currently exposes the `/v1` surface listed below. Wiring those two contracts together is follow-up work.
+```bash
+cd frontend && npm install && npm run dev
+# http://localhost:3000 — mock client unless NEXT_PUBLIC_USE_MOCK=false
+NEXT_PUBLIC_USE_MOCK=false NEXT_PUBLIC_API_URL=http://127.0.0.1:19876/v1 npm run dev
+```
 
 ```bash
 cargo test --workspace
 ```
 
-On Rust 1.85.1 that command compiled the five default members and passed 60 unit tests (3 `aloud-core`, 13 `aloud-library`, 11 `aloud-official`, 16 `aloud-playback`, 17 `aloud-types`). It does not build `src-tauri`. Official NetEase playback is still a stub until AppID / PrivateKey are supplied at runtime; those tests cover the degraded path, not a live Open Platform session.
-
-`src-tauri` is built separately, and only where webkit2gtk is available:
+Where webkit2gtk is installed:
 
 ```bash
-cd src-tauri && cargo build
+cd frontend && npm install && npm run build   # writes frontend/out
+cd ../src-tauri && cargo build
+# or: cargo tauri dev  (if tauri-cli is installed)
 ```
-
-That command still expects the omitted debug `ui/` until the shell is pointed at `frontend/`.
 
 ## Hayden API surface
 
@@ -92,6 +112,12 @@ All of these are under `/v1`.
 WebSocket events include `official-player.state`, `playback.layer`, `playback.engineSwitching`, `auth.status`, `quota.status`, `library.importProgress`, and `library.changed`.
 
 Errors use `DOMAIN_CATEGORY_SPECIFIC` (`AUTH_CREDENTIALS_MISSING`, `PLAYBACK_HANDOFF_IN_PROGRESS`, `LAYER_CONFLICT`, and so on). Details live in `crates/aloud-types`.
+
+## Left for teammates
+
+- **Miles:** richer Quiet Room UX against live core (queue metadata, teach-structure), and any further Next/Tauri polish beyond this shell wire-up.
+- **Wesley:** After Hours deck/mixer HTTP alignment with `crates/aloud-file-engine` (`/v1/engine/*`); hand-off target readiness when a local asset is loaded.
+- **Nolan:** Time Machine / Parallel Lives HTTP behind `aloud-listen/` (frontend still uses Miles's `/time-machine/*` and `/parallel-lives/*` UI paths).
 
 ## Blockers that are not code
 
