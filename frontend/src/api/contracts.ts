@@ -9,6 +9,7 @@ export type OfficialTrackDto = {
   coverUrl?: string;
   playable: boolean;
   unavailableReason?: string;
+  aliases?: string[];
 };
 
 export type OfficialPlayerStateDto = {

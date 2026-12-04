@@ -17,8 +17,6 @@ import type { ApiBases } from './config';
 import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
 import {
   ApiRequestError,
-  CATALOG_SEARCH_NEXT_STEP,
-  CATALOG_SEARCH_PENDING,
   NO_OFFICIAL_PLAYABLE,
   NO_OFFICIAL_PLAYABLE_NEXT_STEP,
   OFFICIAL_IMPORT_NEXT_STEP,
@@ -48,6 +46,7 @@ import {
   emptyDeck,
   emptyMixer,
   emptyPlaybackState,
+  mapCatalogSearch,
   mapDayDetail,
   mapFileDeck,
   mapFileEngineState,
@@ -63,6 +62,7 @@ import {
 import type {
   AssetListDto,
   AuthStatusDto,
+  CatalogSearchResponseDto,
   FileEngineStateDto,
   FilePartnerDto,
   ListenDayDetailDto,
@@ -588,15 +588,27 @@ export async function createApiClient(
   };
 
   const search: SearchApi = {
-    async search(_query, _limit = 20) {
-      // Hayden: do not hard-wire /v1/catalog/search (console check pending).
-      void _query;
-      void _limit;
-      throw new ApiRequestError(501, {
-        code: CATALOG_SEARCH_PENDING,
-        message: CATALOG_SEARCH_NEXT_STEP,
-        recoveryAction: 'wait-console-catalog',
+    async search(query, limit = 20) {
+      const q = query.trim();
+      if (!q) {
+        throw new ApiRequestError(400, {
+          code: 'CATALOG_NO_RESULTS',
+          message: 'Search query `q` is required',
+        });
+      }
+      const params = new URLSearchParams({
+        q,
+        limit: String(limit),
+        offset: '0',
       });
+      const dto = await coreGet<CatalogSearchResponseDto>(
+        core,
+        `/v1/catalog/search?${params.toString()}`
+      );
+      for (const track of dto.tracks) {
+        trackCache.set(track.id.encryptedId, track);
+      }
+      return mapCatalogSearch(dto);
     },
   };
 

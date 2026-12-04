@@ -38,9 +38,10 @@ fn v1_routes() -> Router<AppState> {
         .route("/auth/logout", post(auth::logout))
         // Platform slots (placeholder)
         .route("/platform/slots", get(platform::list_slots))
-        // Catalog
+        // Catalog (official ncm-cli)
         .route("/catalog/search", get(catalog::search))
         .route("/catalog/track/:track_id", get(catalog::get_track))
+        .route("/catalog/tracks/:official_id", get(catalog::get_tracks_by_id))
         // Official player
         .route("/official-player/play", post(official_player::play))
         .route("/official-player/pause", post(official_player::pause))

@@ -1,11 +1,11 @@
 //! Official player endpoints.
 //!
 //! Play / pause / resume / stop / volume / state are wired through ncm-cli + mpv.
-//! Seek and catalog search stay intentionally unconnected.
+//! Seek stays intentionally unconnected.
 
 use aloud_types::{
-    ApiResponse, EmptyResponse, ErrorCode, OfficialPlayerState, OfficialTrack, PlayRequest,
-    QueueState, SeekRequest, VolumeRequest,
+    ApiError, ApiResponse, EmptyResponse, ErrorCode, OfficialPlayerState, OfficialTrack,
+    PlayRequest, QueueState, SeekRequest, VolumeRequest,
 };
 use axum::{extract::State, http::StatusCode, Json};
 
@@ -27,6 +27,16 @@ pub async fn play(
             ErrorCode::LayerConflict,
             "File layer is active. Use /v1/playback/hand-off/to-official before official play.",
         );
+    }
+
+    // Playability gate when catalog cache knows the answer (do not invent misses as unplayable).
+    if let Some((playable, reason)) = state.official.cached_playability(&request.track_id).await {
+        if !playable {
+            return err(ApiError::new(
+                ErrorCode::PlaybackTrackUnavailable,
+                reason.unwrap_or_else(|| "Track is not playable on the official catalog".into()),
+            ));
+        }
     }
 
     match state
@@ -127,6 +137,22 @@ pub async fn queue_add(
     State(state): State<AppState>,
     Json(track): Json<OfficialTrack>,
 ) -> (StatusCode, Json<ApiResponse<EmptyResponse>>) {
+    if let Err(e) = state.official.require_playable_track(&track).await {
+        return err(e);
+    }
+    // Prefer cached negative playability over a client lying with playable=true.
+    if let Some((playable, reason)) = state
+        .official
+        .cached_playability(&track.id.encrypted_id)
+        .await
+    {
+        if !playable {
+            return err(ApiError::new(
+                ErrorCode::PlaybackTrackUnavailable,
+                reason.unwrap_or_else(|| "Track is not playable on the official catalog".into()),
+            ));
+        }
+    }
     match state.official.player.queue_add(track).await {
         Ok(()) => ok(EmptyResponse {}),
         Err(e) => err(e.into()),

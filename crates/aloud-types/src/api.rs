@@ -40,18 +40,38 @@ impl<T> ApiResponse<T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmptyResponse {}
 
-/// Catalog search request.
+/// Catalog search request (`GET /v1/catalog/search?q=`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSearchRequest {
-    /// Search query.
-    pub query: String,
+    /// Search query (design: required `q`).
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Backward-compatible alias for `q`.
+    #[serde(default)]
+    pub query: Option<String>,
     /// Maximum results (default 20, max 100).
     #[serde(default = "default_search_limit")]
     pub limit: u32,
     /// Offset for pagination.
     #[serde(default)]
     pub offset: u32,
+}
+
+impl CatalogSearchRequest {
+    /// Resolved non-empty query text (`q` preferred, then `query`).
+    pub fn query_text(&self) -> Option<&str> {
+        self.q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.query
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
 }
 
 fn default_search_limit() -> u32 {

@@ -394,6 +394,7 @@ impl OfficialPlayer {
             cover_url: None,
             playable: true,
             unavailable_reason: None,
+            aliases: None,
         }
     }
 
@@ -502,6 +503,7 @@ mod tests {
             cover_url: None,
             playable: true,
             unavailable_reason: None,
+            aliases: None,
         };
 
         player.queue_add(track.clone()).await.unwrap();
@@ -544,6 +546,7 @@ mod tests {
                 cover_url: None,
                 playable: true,
                 unavailable_reason: None,
+                aliases: None,
             })
             .await
             .unwrap();
