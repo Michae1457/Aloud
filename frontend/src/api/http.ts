@@ -26,6 +26,14 @@ export const NO_OFFICIAL_PLAYABLE = 'NO_OFFICIAL_PLAYABLE';
 export const NO_OFFICIAL_PLAYABLE_NEXT_STEP =
   '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。';
 
+/**
+ * After Hours practice desk not ready (cold start / unreachable).
+ * Iris: plain on-canvas copy beside the entry — no process or engine jargon.
+ */
+export const PRACTICE_DESK_NOT_READY_NEXT_STEP =
+  '练习台还没准备好，请再试一次。';
+export const PRACTICE_DESK_RETRY_LABEL = '重试';
+
 export class ApiRequestError extends Error {
   code: string;
   status: number;

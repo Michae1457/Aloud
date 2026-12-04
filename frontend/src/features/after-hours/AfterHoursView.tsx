@@ -4,6 +4,8 @@ import { useEffect, useCallback, useState } from 'react';
 import {
   getApiClient,
   ApiRequestError,
+  PRACTICE_DESK_NOT_READY_NEXT_STEP,
+  PRACTICE_DESK_RETRY_LABEL,
   STREAM_REJECTED_NEXT_STEP,
 } from '@/api';
 import { useDecksStore } from '@/store/decks';
@@ -37,6 +39,37 @@ export function AfterHoursView() {
 
   const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
   const [moduleHint, setModuleHint] = useState<string | null>(null);
+  /** null = still checking readiness on entry */
+  const [deskReady, setDeskReady] = useState<boolean | null>(null);
+  const [retryingDesk, setRetryingDesk] = useState(false);
+
+  const checkPracticeDeskReady = useCallback(async () => {
+    const api = getApiClient();
+    try {
+      return await api.readiness.fileEngineReachable();
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const retryPracticeDesk = useCallback(async () => {
+    setRetryingDesk(true);
+    try {
+      const reachable = await checkPracticeDeskReady();
+      setDeskReady(reachable);
+      if (reachable) {
+        setModuleHint(null);
+        try {
+          const assets = await getApiClient().library.listAssets();
+          setLibraryTracks(assets.filter((t) => t.fileConfirmed));
+        } catch {
+          setLibraryTracks([]);
+        }
+      }
+    } finally {
+      setRetryingDesk(false);
+    }
+  }, [checkPracticeDeskReady]);
 
   useEffect(() => {
     setActiveEngine('file');
@@ -53,12 +86,9 @@ export function AfterHoursView() {
     });
 
     (async () => {
-      const reachable = await api.readiness.fileEngineReachable();
-      if (!reachable) {
-        setModuleHint(
-          '文件引擎暂不可达。启动 aloud-file-engine 后，才能把本地或已挂载文件放到双盘。'
-        );
-      }
+      const reachable = await checkPracticeDeskReady();
+      setDeskReady(reachable);
+      if (!reachable) return;
       try {
         const assets = await api.library.listAssets();
         setLibraryTracks(assets.filter((t) => t.fileConfirmed));
@@ -72,7 +102,7 @@ export function AfterHoursView() {
       unsubB();
       unsubMixer();
     };
-  }, [setActiveEngine]);
+  }, [setActiveEngine, checkPracticeDeskReady]);
 
   const viewState: ViewState = !deckA.track && !deckB.track
     ? 'empty'
@@ -101,11 +131,10 @@ export function AfterHoursView() {
       if (error instanceof ApiRequestError && error.isStreamRejected()) {
         setModuleHint(STREAM_REJECTED_NEXT_STEP);
       } else if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
-        setModuleHint(
-          '文件引擎暂不可达。启动 aloud-file-engine 后，才能把本地或已挂载文件放到双盘。'
-        );
+        setDeskReady(false);
+        setModuleHint(null);
       } else {
-        setModuleHint('上盘失败。确认文件仍在本机可读，且 file-engine 已启动。');
+        setModuleHint('上盘失败。确认文件仍在本机可读，请再试一次。');
       }
     } finally {
       setEngineSwitching(false, null);
@@ -205,6 +234,25 @@ export function AfterHoursView() {
       await api.fileEngine.setFilter(deck, value);
     }
   };
+
+  if (deskReady === null) {
+    return (
+      <div className="flex-1 flex flex-col h-full overflow-hidden">
+        <header className="flex-shrink-0 p-6">
+          <h1 className="text-2xl font-semibold text-text-primary mb-1">After Hours</h1>
+        </header>
+      </div>
+    );
+  }
+
+  if (!deskReady) {
+    return (
+      <PracticeDeskNotReady
+        retrying={retryingDesk}
+        onRetry={() => void retryPracticeDesk()}
+      />
+    );
+  }
 
   if (viewState === 'empty') {
     return (
@@ -447,6 +495,36 @@ function DeckColumn({
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Iris: one line + next step beside the After Hours entry — no modal, no jargon. */
+function PracticeDeskNotReady({
+  retrying,
+  onRetry,
+}: {
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <header className="flex-shrink-0 p-6">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <h1 className="text-2xl font-semibold text-text-primary">After Hours</h1>
+          <p className="text-sm text-text-secondary">
+            {PRACTICE_DESK_NOT_READY_NEXT_STEP}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onRetry}
+            disabled={retrying}
+          >
+            {PRACTICE_DESK_RETRY_LABEL}
+          </Button>
+        </div>
+      </header>
     </div>
   );
 }
