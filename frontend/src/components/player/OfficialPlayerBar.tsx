@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
 import { getApiClient } from '@/api';
+import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -16,6 +17,12 @@ function formatTime(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+type ScrobbleSession = {
+  track: Track;
+  startedAt: string;
+  startedPos: number;
+};
+
 export function OfficialPlayerBar() {
   const state = usePlaybackStore((s) => s.state);
   const setState = usePlaybackStore((s) => s.setState);
@@ -26,6 +33,7 @@ export function OfficialPlayerBar() {
   const engineSwitchHint = useAppStore((s) => s.engineSwitchHint);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
+  const scrobbleRef = useRef<ScrobbleSession | null>(null);
 
   const hasAfterHoursSession = Boolean(deckA.track || deckB.track);
 
@@ -34,6 +42,47 @@ export function OfficialPlayerBar() {
     const unsubscribe = api.player.subscribeState(setState);
     return unsubscribe;
   }, [setState]);
+
+  // Nolan: POST /v1/listen/events/scrobble from official shell; failure must not interrupt.
+  useEffect(() => {
+    const position = usePlaybackStore.getState().state.position;
+    const flush = (endedPos: number) => {
+      const session = scrobbleRef.current;
+      if (!session) return;
+      scrobbleRef.current = null;
+      const heardMs = Math.max(
+        0,
+        Math.round((endedPos - session.startedPos) * 1000)
+      );
+      if (heardMs < 1000) return;
+      void getApiClient().listen.scrobble({
+        title: session.track.title,
+        artist: session.track.artist,
+        officialId: session.track.sourceId,
+        encryptedId: session.track.id,
+        startedAt: session.startedAt,
+        endedAt: new Date().toISOString(),
+        heardMs,
+        durationMs: Math.round(session.track.duration * 1000),
+        engine: 'official_shell',
+      });
+    };
+
+    const track = state.currentTrack;
+    const prev = scrobbleRef.current;
+    if (state.isPlaying && track) {
+      if (!prev || prev.track.id !== track.id) {
+        if (prev) flush(position);
+        scrobbleRef.current = {
+          track,
+          startedAt: new Date().toISOString(),
+          startedPos: position,
+        };
+      }
+    } else if (prev) {
+      flush(position);
+    }
+  }, [state.isPlaying, state.currentTrack]);
 
   const handlePlayPause = async () => {
     const api = getApiClient();
@@ -44,13 +93,22 @@ export function OfficialPlayerBar() {
     }
   };
 
-  const handleSeek = async (position: number) => {
-    const api = getApiClient();
-    await api.player.seek(position);
+  const handleSeek = async (_position: number) => {
+    // Hayden: do not call /v1/official-player/seek (console check pending).
+    void _position;
+    const { setEngineSwitching } = useAppStore.getState();
+    setEngineSwitching(
+      false,
+      '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 seek。'
+    );
+    setTimeout(() => setEngineSwitching(false, null), 2400);
   };
 
-  const handlePrev = () => {
-    handleSeek(0);
+  const handlePrev = async () => {
+    // Restart current track via play (confirmed), not seek.
+    if (!state.currentTrack) return;
+    const api = getApiClient();
+    await api.player.playTrack(state.currentTrack.id);
   };
 
   const handleNext = async () => {
@@ -61,12 +119,33 @@ export function OfficialPlayerBar() {
     }
   };
 
-  const handlePutOnDeckA = () => {
-    setActiveEngine('file');
-    setCurrentView('after-hours');
+  const handlePutOnDeckA = async () => {
+    if (!state.currentTrack) return;
+    const api = getApiClient();
+    try {
+      const resolved = await api.library.resolveSource(state.currentTrack.id);
+      const assetId = resolved.localAsset?.id;
+      if (!assetId || !resolved.canHandoffToFile) {
+        openTeachStructure(state.currentTrack);
+        return;
+      }
+      await api.playback.handoffToFile(assetId);
+      await api.fileEngine.loadToDeck('A', assetId, true);
+      setActiveEngine('file');
+      setCurrentView('after-hours');
+    } catch {
+      openTeachStructure(state.currentTrack);
+    }
   };
 
-  const handleReturnToAfterHours = () => {
+  const handleReturnToAfterHours = async () => {
+    const api = getApiClient();
+    try {
+      await api.player.stop();
+      await api.fileEngine.resumeSession();
+    } catch {
+      // navigate anyway
+    }
     setActiveEngine('file');
     setCurrentView('after-hours');
   };
@@ -170,13 +249,13 @@ export function OfficialPlayerBar() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleReturnToAfterHours}
+              onClick={() => void handleReturnToAfterHours()}
             >
               回到 After Hours
             </Button>
           )}
           {currentTrack.fileConfirmed ? (
-            <Button variant="primary" size="sm" onClick={handlePutOnDeckA}>
+            <Button variant="primary" size="sm" onClick={() => void handlePutOnDeckA()}>
               放到 A 盘练
             </Button>
           ) : (

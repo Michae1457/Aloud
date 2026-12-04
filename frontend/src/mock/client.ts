@@ -8,6 +8,11 @@ import type {
   Track,
 } from '@/types';
 import {
+  ApiRequestError,
+  OFFICIAL_IMPORT_NEXT_STEP,
+  OFFICIAL_IMPORT_PENDING,
+} from '@/api/http';
+import {
   MOCK_TRACKS,
   MOCK_TRACK_VERSIONS,
   MOCK_STRUCTURE,
@@ -209,7 +214,65 @@ function delay(ms: number = 50): Promise<void> {
 }
 
 export function createMockApiClient(): AloudApiClient {
+  /** Opt-in only via NEXT_PUBLIC_USE_MOCK=true — not the live path. */
   return {
+    readiness: {
+      coreReachable: async () => true,
+      listenReachable: async () => true,
+      fileEngineReachable: async () => true,
+    },
+    auth: {
+      getStatus: async () => ({ loggedIn: false }),
+    },
+    library: {
+      listAssets: async () => MOCK_TRACKS.filter((t) => t.fileConfirmed),
+      resolveSource: async (trackId) => {
+        const track = MOCK_TRACKS.find((t) => t.id === trackId);
+        return {
+          canHandoffToFile: Boolean(track?.fileConfirmed),
+          localAsset: track?.fileConfirmed
+            ? {
+                id: track.id,
+                filename: track.filePath || track.title,
+                title: track.title,
+                artist: track.artist,
+                durationMs: track.duration * 1000,
+                format: 'flac',
+                fileExists: true,
+              }
+            : undefined,
+          pendingMatches: [],
+        };
+      },
+      importFiles: async () => undefined,
+      importFolder: async () => undefined,
+      confirmMatch: async () => undefined,
+      pickAndImportFiles: async () => [],
+    },
+    playback: {
+      getLayer: async () => ({
+        activeLayer: mockState.engine.activeEngine,
+        handoffState: 'idle',
+        officialAvailable: true,
+        fileAvailable: true,
+      }),
+      handoffToFile: async () => {
+        mockState.updateEngine({ activeEngine: 'file', switching: false });
+      },
+      handoffToOfficial: async () => {
+        mockState.updateEngine({ activeEngine: 'official', switching: false });
+      },
+      subscribeLayer: (callback) => {
+        callback({
+          activeLayer: mockState.engine.activeEngine,
+          handoffState: 'idle',
+          officialAvailable: true,
+          fileAvailable: true,
+        });
+        return () => undefined;
+      },
+      subscribeEngineSwitching: () => () => undefined,
+    },
     player: {
       getState: async () => {
         await delay();
@@ -228,6 +291,7 @@ export function createMockApiClient(): AloudApiClient {
         mockState.updatePlayback({ isPlaying: false, position: 0 });
       },
       seek: async (position) => {
+        // Live path leaves seek as a typed gap; mock keeps local scrub for UI polish only.
         await delay();
         mockState.updatePlayback({ position });
       },
@@ -298,6 +362,12 @@ export function createMockApiClient(): AloudApiClient {
       },
     },
     timeMachine: {
+      getYears: async () => [2026, 2025, 2024],
+      getMonths: async () =>
+        Array.from({ length: 12 }, (_, i) => ({
+          month: i + 1,
+          hasRecords: i >= 8,
+        })),
       getHistory: async (year, month) => {
         await delay(100);
         return createMockMonthHistory(year, month);
@@ -314,7 +384,8 @@ export function createMockApiClient(): AloudApiClient {
           return {
             queue: [],
             canPlay: false,
-            reason: '这天没有官方播放记录，无法按口味播放。',
+            code: 'NO_OFFICIAL_PLAYABLE',
+            reason: '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
           };
         }
         const queue: QueueItem[] = officialTracks.map((r, i) => ({
@@ -324,11 +395,18 @@ export function createMockApiClient(): AloudApiClient {
         }));
         return { queue, canPlay: true };
       },
+      getRelationship: async () => null,
     },
     parallelLives: {
-      getVersions: async (trackId) => {
+      getVersions: async (query) => {
         await delay();
-        return MOCK_TRACK_VERSIONS.filter(v => v.trackId === trackId);
+        const id =
+          typeof query === 'string'
+            ? query
+            : query.recordingId || query.workId || '';
+        return MOCK_TRACK_VERSIONS.filter(
+          (v) => v.trackId === id || v.id === id
+        );
       },
       switchToVersion: async () => {
         await delay(100);
@@ -336,12 +414,33 @@ export function createMockApiClient(): AloudApiClient {
       previewVersion: async () => {
         await delay(100);
       },
+      loadVersionToDeck: async () => {
+        await delay(100);
+      },
+      getStats: async (query) => ({
+        workId: query.workId || null,
+        fileId: query.fileId || null,
+        listenCount: 0,
+        lastHeardAt: null,
+      }),
+    },
+    listen: {
+      scrobble: async () => {
+        await delay();
+      },
+      officialImport: async () => {
+        throw new ApiRequestError(501, {
+          code: OFFICIAL_IMPORT_PENDING,
+          message: OFFICIAL_IMPORT_NEXT_STEP,
+        });
+      },
     },
     fileEngine: {
       getEngineState: async () => {
         await delay();
         return mockState.engine;
       },
+      getRawEngineState: async () => null,
       switchEngine: async (engine) => {
         await delay(200);
         mockState.updateEngine({ activeEngine: engine, switching: false });
@@ -356,7 +455,9 @@ export function createMockApiClient(): AloudApiClient {
       },
       loadToDeck: async (deck, filePath) => {
         await delay(300);
-        const track = MOCK_TRACKS.find(t => t.filePath === filePath);
+        const track = MOCK_TRACKS.find(
+          (t) => t.filePath === filePath || t.id === filePath
+        );
         if (track) {
           mockState.loadTrackToDeck(deck, track);
         }
@@ -448,24 +549,30 @@ export function createMockApiClient(): AloudApiClient {
           position: Math.max(0, state.position + delta),
         });
       },
+      jog: async (deck, displacementMs) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        mockState.updateDeck(deck, {
+          position: Math.max(0, state.position + displacementMs / 1000),
+        });
+      },
+      createSession: async () => {
+        await delay();
+      },
+      getCurrentSession: async () => null,
+      preserveSession: async () => {
+        await delay();
+      },
+      resumeSession: async () => {
+        await delay();
+      },
+      getPartners: async () => {
+        await delay();
+        return MOCK_PARTNERS;
+      },
       subscribeDeckState: (deck, callback) => mockState.subscribeDeck(deck, callback),
       subscribeMixerState: (callback) => mockState.subscribeMixer(callback),
       subscribeEngineState: (callback) => mockState.subscribeEngine(callback),
-    },
-    playback: {
-      getLayer: async () => {
-        await delay();
-        return mockState.engine;
-      },
-      handoffToFile: async () => {
-        await delay(200);
-        mockState.updateEngine({ activeEngine: 'file', switching: false });
-      },
-      handoffToOfficial: async () => {
-        await delay(200);
-        mockState.updateEngine({ activeEngine: 'official', switching: false });
-      },
-      subscribeLayer: (callback) => mockState.subscribeEngine(callback),
     },
     structure: {
       getStructure: async (trackId) => {

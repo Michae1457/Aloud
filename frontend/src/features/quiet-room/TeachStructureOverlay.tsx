@@ -2,45 +2,69 @@
 
 import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { useAppStore } from '@/store/app';
 import type { TrackStructure, PartnerTrack } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
-function formatTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
-
 export function TeachStructureOverlay() {
   const teachTrack = useAppStore((s) => s.teachTrack);
   const closeTeachStructure = useAppStore((s) => s.closeTeachStructure);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
+  const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
 
   const [structure, setStructure] = useState<TrackStructure | null>(null);
   const [partners, setPartners] = useState<PartnerTrack[]>([]);
   const [activeSection, setActiveSection] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [partnerHint, setPartnerHint] = useState<string | null>(null);
 
   useEffect(() => {
     if (!teachTrack) return;
 
     const loadData = async () => {
       setLoading(true);
+      setPartnerHint(null);
       try {
         const api = getApiClient();
+        const fileId = teachTrack.filePath || teachTrack.id;
         const [structureData, partnersData] = await Promise.all([
-          api.structure.getStructure(teachTrack.id),
-          api.structure.getPartners(teachTrack.id),
+          api.structure.getStructure(teachTrack.id || 'stream'),
+          api.structure.getPartners(fileId),
         ]);
+        // Nolan stats (optional enrichment): GET /v1/listen/stats?fileId=
+        let listenCount: number | null = null;
+        try {
+          const stats = await api.parallelLives.getStats({ fileId });
+          listenCount = stats.listenCount;
+        } catch {
+          listenCount = null;
+        }
         setStructure(structureData);
-        setPartners(partnersData);
-      } catch (error) {
-        console.error('Failed to load structure:', error);
+        setPartners(
+          listenCount && listenCount > 0
+            ? partnersData.map((p) => ({
+                ...p,
+                matchReason: `${p.matchReason} · 有效收听 ${listenCount}`,
+              }))
+            : partnersData
+        );
+        if (partnersData.length === 0) {
+          setPartnerHint(
+            '合拍搭档来自文件库与练习引擎。有本地文件并启动 file-engine 后会在这里出现。'
+          );
+        }
+      } catch {
+        setStructure(null);
+        setPartners([]);
+        setPartnerHint('讲解层搭档暂不可用。');
       } finally {
         setLoading(false);
       }
@@ -49,15 +73,45 @@ export function TeachStructureOverlay() {
     loadData();
   }, [teachTrack]);
 
-  const handleLoadToDeck = () => {
+  const handleLoadToDeck = async () => {
     if (!teachTrack?.fileConfirmed) return;
-    setActiveEngine('file');
-    setCurrentView('after-hours');
-    closeTeachStructure();
+    const api = getApiClient();
+    const fileId = teachTrack.filePath || teachTrack.id;
+    setEngineSwitching(true, '正在切到文件引擎…');
+    try {
+      await api.playback.handoffToFile(fileId);
+      await api.fileEngine.loadToDeck('A', fileId, true);
+      setActiveEngine('file');
+      setCurrentView('after-hours');
+      closeTeachStructure();
+    } catch (error) {
+      const hint =
+        error instanceof ApiRequestError && error.isStreamRejected()
+          ? STREAM_REJECTED_NEXT_STEP
+          : '上盘失败。确认是用户拥有的文件，且 file-engine 已启动。';
+      setEngineSwitching(false, hint);
+      setTimeout(() => setEngineSwitching(false, null), 2000);
+      return;
+    }
+    setEngineSwitching(false, null);
   };
 
   const handleListenStructure = () => {
-    // v1: guided listening only — no seek without official structure fields
+    // Static structure only — no seek unless official structure fields exist.
+  };
+
+  const handleImportFiles = async () => {
+    const api = getApiClient();
+    try {
+      const tokens = await api.library.pickAndImportFiles();
+      if (tokens.length === 0) {
+        setPartnerHint(
+          '添加本地或云盘文件需要桌面壳文件选择，或由 aloud-core 导入后再上双盘。'
+        );
+      }
+    } catch {
+      setPartnerHint('导入失败。');
+    }
   };
 
   if (!teachTrack) return null;
@@ -91,12 +145,14 @@ export function TeachStructureOverlay() {
               />
               <div className="absolute bottom-2 left-2">
                 <div className="text-xs text-white bg-black/60 px-2 py-1 rounded">
-                  {teachTrack.title}
+                  {teachTrack.title || '当前曲'}
                 </div>
               </div>
             </div>
 
-            <h2 className="text-2xl font-semibold text-text-primary">{teachTrack.title}</h2>
+            <h2 className="text-2xl font-semibold text-text-primary">
+              {teachTrack.title || '先听结构'}
+            </h2>
             <p className="text-text-secondary mb-2">{teachTrack.artist}</p>
             <p className="text-text-muted text-sm mb-4">歌不停，不弹窗</p>
           </div>
@@ -126,17 +182,11 @@ export function TeachStructureOverlay() {
                           : 'hover:bg-bg-hover'
                       )}
                     >
-                      <span className="tabular-nums text-sm text-text-tertiary w-14">
-                        {formatTime(section.startTime)}
-                      </span>
                       <span className={clsx(
                         'flex-1 font-medium',
                         activeSection === section.id ? 'text-accent' : 'text-text-primary'
                       )}>
                         {section.label}
-                      </span>
-                      <span className="tabular-nums text-sm text-text-tertiary">
-                        {formatTime(section.endTime - section.startTime)}
                       </span>
                     </button>
                   ))}
@@ -146,17 +196,17 @@ export function TeachStructureOverlay() {
               )}
 
               <p className="text-xs text-text-muted mt-4">
-                点段落可对照听结构；精确跳转依赖官方结构字段
+                点段落可对照听结构；精确跳转依赖官方结构字段，第一版不做假 seek。
               </p>
             </div>
 
             <div className="flex flex-wrap gap-3 mb-6">
               {teachTrack.fileConfirmed ? (
-                <Button variant="primary" onClick={handleLoadToDeck}>
+                <Button variant="primary" onClick={() => void handleLoadToDeck()}>
                   放到 A 盘练
                 </Button>
               ) : (
-                <Button variant="primary">
+                <Button variant="primary" onClick={() => void handleImportFiles()}>
                   添加本地或云盘文件，再上双盘
                 </Button>
               )}
@@ -168,6 +218,9 @@ export function TeachStructureOverlay() {
 
           <div className="w-64 flex-shrink-0">
             <h3 className="text-sm font-medium text-text-secondary mb-3">可能合拍的搭档</h3>
+            {partnerHint && (
+              <p className="text-xs text-text-muted mb-3">{partnerHint}</p>
+            )}
             <div className="space-y-3">
               {partners.map((partner) => (
                 <div key={partner.track.id} className="p-3 rounded-lg bg-bg-surface">
@@ -192,6 +245,11 @@ export function TeachStructureOverlay() {
                     )}
                   </div>
                   <p className="text-xs text-text-muted">{partner.matchReason}</p>
+                  {!partner.canLoadToDeck && (
+                    <p className="text-xs text-text-muted mt-1">
+                      添加文件后才能放到 B 盘
+                    </p>
+                  )}
                 </div>
               ))}
             </div>

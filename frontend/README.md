@@ -1,18 +1,14 @@
 # Aloud Web UI
 
-Personal listening and DJ practice app. This is the web UI that runs inside a Tauri webview and communicates with aloud-core via a local HTTP+WebSocket API.
+Personal listening and DJ practice app. This is the web UI that runs inside a Tauri webview (or Next.js locally) and talks to the three `/v1` modules in this repo over HTTP + WebSocket.
 
 ## Overview
 
-Aloud has three main surfaces:
+- **Quiet Room** — Official single-path clean shell (Hayden / `aloud-core`).
+- **Time Machine** / **Parallel Lives** — Listen ledger and version panel (Nolan / `aloud-listen`).
+- **After Hours** — Dual-deck practice on user-owned files only (Wesley / `aloud-file-engine`).
 
-- **Quiet Room** — Clean playback shell for streaming (currently NetEase). Now playing, queue, search, and structure teaching overlay.
-- **Time Machine** — Date-based listening history with official records and local records tracked separately.
-- **After Hours** — Dual-deck DJ workbench for practice sessions using local files.
-
-Plus:
-
-- **Parallel Lives** — Right-hand panel showing alternative versions of the current track (live recordings, remixes, covers).
+Nav labels stay **Quiet Room / Time Machine / After Hours** (two English words). Parallel Lives is not top-level nav.
 
 ## Running Locally
 
@@ -21,100 +17,52 @@ npm install
 npm run dev
 ```
 
-The app runs with a mock API client by default. Open http://localhost:3000 to see the UI.
+Open http://localhost:3000. The UI uses the **live** typed client by default and talks to the module hosts directly (Hayden PR #7 uses Next `output: "export"` for Tauri `frontendDist`, so there is no `/api/*` rewrite proxy):
 
-## Architecture
+| Module | Default |
+| --- | --- |
+| `aloud-core` | `http://127.0.0.1:19876` |
+| `aloud-listen` | `http://127.0.0.1:8787` |
+| `aloud-file-engine` | `http://127.0.0.1:8742` |
 
-```
-src/
-├── api/           # API client interface and HTTP implementation
-├── mock/          # Mock data and mock API client for standalone development
-├── components/    # Shared UI components (Button, Badge, Cover, etc.)
-├── features/      # Feature modules
-│   ├── quiet-room/
-│   ├── time-machine/
-│   ├── after-hours/
-│   └── parallel-lives/
-├── store/         # Zustand state stores
-├── types/         # TypeScript type definitions
-└── app/           # Next.js app router pages
-```
+Override with `NEXT_PUBLIC_CORE_URL`, `NEXT_PUBLIC_LISTEN_URL`, `NEXT_PUBLIC_FILE_ENGINE_URL`. In the Tauri shell, Hayden’s `get_core_url` IPC is preferred for core.
 
-## API Contract
+Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live path.
 
-The UI expects aloud-core to provide a `/v1` HTTP+WebSocket API. Key endpoints:
+## Hard constraints (wired in the client)
 
-### Player API
-- `GET /v1/player/state` — Current playback state
-- `POST /v1/player/play` — Start playback
-- `POST /v1/player/pause` — Pause playback
-- `POST /v1/player/seek` — Seek to position
-- `POST /v1/player/play-track` — Play specific track
-- WebSocket subscription for state updates
+- Official NetEase streams stay on `/v1/official-player/*` — never HTMLAudio / Web Audio against unofficial URLs, never sent into the file engine.
+- Full dual-deck only via `/v1/engine/decks/:deck/load` with `fileId` (user-owned local / mounted-cloud assets).
+- `PlaybackRouter` mounts either `OfficialPlayerBar` or `FileEngineBar`, never both.
+- Commands are request-response; progress/state is subscribed on **two separate sockets** (Wesley confirmed — do not collapse): Hayden core root `/ws`, Wesley file-engine `/v1/ws` (+ `/v1/engine/state`).
+- Official seek + catalog search stay typed gaps until Hayden’s console check lands — on-canvas next-step only; no hard-wired `/v1/official-player/seek` or `/v1/catalog/search`.
 
-### Queue API
-- `GET /v1/queue` — Get current queue
-- `POST /v1/queue/add` — Add track to queue
-- `DELETE /v1/queue/{id}` — Remove from queue
+## Key `/v1` surfaces used
 
-### Time Machine API
-- `GET /v1/time-machine/{year}/{month}` — Get month history
-- `GET /v1/time-machine/day/{date}` — Get day detail
-- `POST /v1/time-machine/play-taste` — Generate queue from day's taste
+### Hayden (`aloud-core`) — clean shell
+- Official player (confirmed): `play` / `pause` / `resume` / `stop` / `volume` + `state` / `queue`
+- **Not hard-wired** (console check pending): `/v1/official-player/seek`, `/v1/catalog/search` — typed gaps + on-canvas next-step
+- Library import/assets/resolve/matches; playback layer + hand-off
+- Official-shell events: **root** `WS /ws` (not Wesley’s `/v1/ws` — different socket)
+- Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`
 
-### File Engine API (for After Hours)
-- `GET /v1/deck/{A|B}/state` — Get deck state
-- `POST /v1/deck/{A|B}/load` — Load file to deck
-- `POST /v1/deck/{A|B}/play` — Play deck
-- Mixer controls at `/v1/mixer/*`
-- WebSocket subscriptions for real-time deck state
+### Nolan (`aloud-listen`) — exact `/v1/listen` routes only
+- Time Machine: `years` / `months` / `days` / `days/{date}` / `works/{workId}/relationship`
+- Play-taste: `POST .../days/{date}/play-taste` → 409 `NO_OFFICIAL_PLAYABLE` on-canvas (no modal)
+- Parallel Lives: `GET /v1/listen/parallel-lives?recordingId=` or `?workId=` (+ optional `layer` / `deckA` / `deckB`)
+- Stats: `GET /v1/listen/stats?workId=` or `?fileId=`
+- Scrobble: `POST /v1/listen/events/scrobble` (failure must not interrupt playback)
+- **Not hard-wired**: `POST /v1/listen/official-import` — typed gap until catalog confirmation
 
-See `src/api/client.ts` for the complete interface definition.
-
-## Mock Mode
-
-The mock client (`src/mock/client.ts`) simulates the full API for standalone UI development:
-
-- Provides fixture tracks (《北窗》, 《旧自行车》, etc.) — these are placeholders, not real catalog entries
-- Simulates playback position updates
-- Generates waveform and beat grid data
-- Maintains deck state for the DJ workbench
-
-Set `NEXT_PUBLIC_USE_MOCK=false` to use the real API client against aloud-core.
-
-## Themes
-
-Three accent themes are available via `data-theme` attribute on `<html>`:
-
-- `ivory` (default) — Warm cream accent
-- `clay` — Terracotta accent  
-- `sage` — Muted green accent
-
-The near-black background stays constant; only accent tokens change.
-
-## Integration Notes
-
-**For Tauri integration (Hayden):**
-- The UI is designed to run in a Tauri webview at desktop resolution (1440×900 baseline)
-- `src-tauri` loads this app (`devUrl` port 3000; production `frontend/out` via `output: "export"`). Next 16 `cacheComponents` / `partialPrefetching` stay off because they conflict with static export.
-- With `NEXT_PUBLIC_USE_MOCK=false`, Quiet Room controls hit Hayden `/v1/official-player/*`
-- Layer hand-off uses Hayden `/v1/playback/hand-off/*` (via `api.playback` or Tauri IPC) — never stack engines
-- Inside the shell, `ensureApiClient()` resolves aloud-core through `get_core_url`
-- Official playback commands go through the API, not HTMLAudio
-- The file engine bar is shown when `activeEngine === 'file'`
-
-**For Time Machine / Parallel Lives backend (Nolan):**
-- Record source is `official` (from streaming service) or `local` (tracked by this app)
-- `play-taste` returns a queue; the frontend handles playback
-
-**For file engine backend (Wesley):**
-- Jog wheel and fader events are continuous (not pre-throttled)
-- Waveforms are drawn from grid/peak data arrays
-- Sync can be toggled per deck
+### Wesley (`aloud-file-engine`) — exact paths
+- Sessions: `/v1/practice/sessions` (+ `current`, `preserve`, `resume`)
+- Load: `/v1/engine/decks/:deck/load` (`fileId` only)
+- Control: `/v1/engine/control`
+- State / waveforms: file-engine `/v1/ws` + `/v1/engine/state` (not Hayden’s `/ws`)
+- Handoff: `/v1/playback/hand-off/to-file`, `/v1/playback/hand-off/to-official`
+- Stream payloads → `STREAM_NOT_ALLOWED_IN_FILE_ENGINE` (on-canvas next step: add a user-owned file)
 
 ## Fonts
 
-- UI text: Instrument Sans + Noto Sans SC (for CJK)
+- UI text: Instrument Sans + Noto Sans SC
 - Numeric displays: IBM Plex Mono with tabular nums
-
-Fonts are loaded via Fontsource packages.

@@ -1,68 +1,102 @@
-import { createApiClient, type AloudApiClient } from './client';
+import {
+  createApiClient,
+  type AloudApiClient,
+} from './client';
 import { createMockApiClient } from '@/mock/client';
+import { resolveApiBases, type ApiBases } from './config';
 import { isTauriShell, resolveCoreUrl } from './tauri';
 
-const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== 'false';
+/**
+ * Live modules are the default. Mock is opt-in for isolated UI work only:
+ * NEXT_PUBLIC_USE_MOCK=true
+ */
+const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK === 'true';
 
 let apiClient: AloudApiClient | null = null;
-let apiClientPromise: Promise<AloudApiClient> | null = null;
+let initPromise: Promise<AloudApiClient> | null = null;
 
-function defaultHttpBase(): string {
-  return process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:19876/v1';
-}
+export async function initApiClient(bases?: ApiBases): Promise<AloudApiClient> {
+  if (apiClient) return apiClient;
+  if (initPromise) return initPromise;
 
-async function buildClient(): Promise<AloudApiClient> {
-  if (USE_MOCK) {
-    console.log('[Aloud] Using mock API client');
-    return createMockApiClient();
-  }
-
-  let baseUrl = defaultHttpBase();
-  if (isTauriShell()) {
-    const core = await resolveCoreUrl();
-    if (core) {
-      baseUrl = `${core.replace(/\/$/, '')}/v1`;
-      console.log(`[Aloud] Tauri shell → aloud-core at ${baseUrl}`);
-    } else {
-      console.warn('[Aloud] Tauri shell but core URL unavailable; falling back to', baseUrl);
+  initPromise = (async () => {
+    if (USE_MOCK) {
+      console.log('[Aloud] Using mock API client (NEXT_PUBLIC_USE_MOCK=true)');
+      apiClient = createMockApiClient();
+      return apiClient;
     }
-  } else {
-    console.log(`[Aloud] Using HTTP API client at ${baseUrl}`);
-  }
+    const resolved = bases ?? (await resolveApiBases());
+    // Prefer Hayden Tauri get_core_url when the desktop shell is present (PR #7).
+    if (isTauriShell()) {
+      const core = await resolveCoreUrl();
+      if (core) {
+        resolved.core = core.replace(/\/$/, '');
+        try {
+          const url = new URL(resolved.core);
+          url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+          url.pathname = '/ws';
+          resolved.coreWs = url.toString();
+        } catch {
+          // keep existing coreWs
+        }
+      }
+    }
+    console.log(
+      `[Aloud] Live API — core=${resolved.core} listen=${resolved.listen} fileEngine=${resolved.fileEngine} coreWs=${resolved.coreWs} engineWs=${resolved.fileEngineWs}`
+    );
+    apiClient = await createApiClient(resolved);
+    return apiClient;
+  })();
 
-  return createApiClient(baseUrl);
+  return initPromise;
 }
 
-/** Sync accessor — prefer getApiClientAsync in Tauri so core URL can resolve. */
+/**
+ * Hayden PR #7 name: warm the client (resolves Tauri `get_core_url`) before
+ * first Quiet Room control. Alias of initApiClient.
+ */
+export async function ensureApiClient(
+  bases?: ApiBases
+): Promise<AloudApiClient> {
+  return initApiClient(bases);
+}
+
+/** Returns the live client. Call initApiClient() / ensureApiClient() once at app start. */
 export function getApiClient(): AloudApiClient {
   if (!apiClient) {
     if (USE_MOCK) {
       apiClient = createMockApiClient();
-    } else {
-      // Sync path: env / default. Tauri callers should warm via ensureApiClient().
-      apiClient = createApiClient(defaultHttpBase());
-      void ensureApiClient();
+      return apiClient;
     }
+    // Synchronous fallback with proxy defaults so hooks can call immediately.
+    // initApiClient() upgrades Tauri core URL when available.
+    throw new Error(
+      'API client not initialized. Call await initApiClient() before rendering.'
+    );
   }
   return apiClient;
 }
 
-/** Resolve core URL inside the Tauri shell before first real API use. */
-export async function ensureApiClient(): Promise<AloudApiClient> {
-  if (apiClient && (USE_MOCK || !isTauriShell())) {
-    return apiClient;
-  }
-  if (!apiClientPromise) {
-    apiClientPromise = buildClient().then((client) => {
-      apiClient = client;
-      return client;
-    });
-  }
-  return apiClientPromise;
+export function tryGetApiClient(): AloudApiClient | null {
+  return apiClient;
 }
 
 export type { AloudApiClient };
 export { createApiClient, createMockApiClient };
+export type { ApiBases } from './config';
+export {
+  ApiRequestError,
+  CATALOG_SEARCH_NEXT_STEP,
+  CATALOG_SEARCH_PENDING,
+  NO_OFFICIAL_PLAYABLE,
+  NO_OFFICIAL_PLAYABLE_NEXT_STEP,
+  OFFICIAL_IMPORT_NEXT_STEP,
+  OFFICIAL_IMPORT_PENDING,
+  OFFICIAL_SEEK_NEXT_STEP,
+  OFFICIAL_SEEK_PENDING,
+  STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
+  STREAM_REJECTED_NEXT_STEP,
+} from './http';
 export {
   isTauriShell,
   resolveCoreUrl,
@@ -70,4 +104,5 @@ export {
   invokeHandoffToFile,
   invokeHandoffToOfficial,
   invokeOfficialPlayer,
+  invokePickFiles,
 } from './tauri';

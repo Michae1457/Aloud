@@ -2,8 +2,13 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  NO_OFFICIAL_PLAYABLE,
+  NO_OFFICIAL_PLAYABLE_NEXT_STEP,
+} from '@/api';
 import type { DayHistory, ListeningRecord } from '@/types';
+import type { ListenRelationshipDto } from '@/api/client';
 import { Cover } from '@/components/ui/Cover';
 import { RecordSourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -16,21 +21,74 @@ function formatMonthChinese(month: number): string {
 
 export function TimeMachineView() {
   const today = new Date();
+  const [years, setYears] = useState<number[]>([today.getFullYear()]);
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
-  const [selectedMonth] = useState(today.getMonth() + 1);
+  const [selectedMonth, setSelectedMonth] = useState(today.getMonth() + 1);
+  const [months, setMonths] = useState<
+    Array<{ month: number; hasRecords: boolean }>
+  >([]);
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayHistory | null>(null);
+  const [moduleHint, setModuleHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const loadYears = async () => {
+      try {
+        const api = getApiClient();
+        const list = await api.timeMachine.getYears();
+        if (list.length) {
+          setYears(list);
+          if (!list.includes(selectedYear)) {
+            setSelectedYear(list[0]);
+          }
+        }
+      } catch {
+        // keep default year
+      }
+    };
+    void loadYears();
+  }, [selectedYear]);
+
+  useEffect(() => {
+    const loadMonths = async () => {
+      try {
+        const api = getApiClient();
+        const list = await api.timeMachine.getMonths(selectedYear);
+        setMonths(list);
+        const withRecords = list.filter((m) => m.hasRecords).map((m) => m.month);
+        if (withRecords.length && !withRecords.includes(selectedMonth)) {
+          setSelectedMonth(withRecords[withRecords.length - 1]);
+        }
+      } catch {
+        setMonths([]);
+      }
+    };
+    void loadMonths();
+    // selectedMonth intentionally omitted — only re-pick when year/months change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedYear]);
 
   useEffect(() => {
     const loadHistory = async () => {
       setLoading(true);
+      setModuleHint(null);
       try {
         const api = getApiClient();
+        const reachable = await api.readiness.listenReachable();
+        if (!reachable) {
+          setHistory([]);
+          setModuleHint(
+            'Time Machine 模块暂不可达。启动 aloud-listen 后，这里会显示本机账本与官方记录。'
+          );
+          return;
+        }
+        // Exact Nolan path: GET /v1/listen/time-machine/days?year=&month=
         const data = await api.timeMachine.getHistory(selectedYear, selectedMonth);
         setHistory(data);
-      } catch (error) {
-        console.error('Failed to load history:', error);
+      } catch {
+        setHistory([]);
+        setModuleHint('加载听歌史失败。确认 aloud-listen 已启动。');
       } finally {
         setLoading(false);
       }
@@ -49,13 +107,20 @@ export function TimeMachineView() {
     return groups;
   }, [history]);
 
-  const years = [2026, 2025, 2024];
-
   if (selectedDay) {
     return (
       <DayDetailView
+        key={selectedDay.date}
         day={selectedDay}
         onBack={() => setSelectedDay(null)}
+        onRefreshDay={async (date) => {
+          try {
+            const detail = await getApiClient().timeMachine.getDayDetail(date);
+            setSelectedDay(detail);
+          } catch {
+            // keep preview day
+          }
+        }}
       />
     );
   }
@@ -69,37 +134,63 @@ export function TimeMachineView() {
         </p>
       </header>
 
-      <div className="flex-shrink-0 px-6 pb-4 flex items-center gap-4">
-        <div className="flex items-center gap-2">
-          {years.map((year) => (
-            <button
-              key={year}
-              onClick={() => setSelectedYear(year)}
-              className={clsx(
-                'px-3 py-1 rounded text-sm transition-colors',
-                selectedYear === year
-                  ? 'bg-accent-muted text-accent font-medium'
-                  : 'text-text-secondary hover:text-text-primary'
-              )}
-            >
-              {year}
-            </button>
-          ))}
+      <div className="flex-shrink-0 px-6 pb-4 flex flex-col gap-3">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-2">
+            {years.map((year) => (
+              <button
+                key={year}
+                onClick={() => setSelectedYear(year)}
+                className={clsx(
+                  'px-3 py-1 rounded text-sm transition-colors',
+                  selectedYear === year
+                    ? 'bg-accent-muted text-accent font-medium'
+                    : 'text-text-secondary hover:text-text-primary'
+                )}
+              >
+                {year}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 text-sm">
+            <span className="inline-flex items-center gap-1 text-accent">
+              <span className="w-2 h-2 rounded-full bg-accent" />
+              官方记录
+            </span>
+            <span className="mx-2 text-text-muted">·</span>
+            <span className="inline-flex items-center gap-1 text-text-secondary">
+              <span className="w-2 h-2 rounded-full bg-text-tertiary" />
+              本应用记下的
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-1 text-sm">
-          <span className="inline-flex items-center gap-1 text-accent">
-            <span className="w-2 h-2 rounded-full bg-accent" />
-            官方记录
-          </span>
-          <span className="mx-2 text-text-muted">·</span>
-          <span className="inline-flex items-center gap-1 text-text-secondary">
-            <span className="w-2 h-2 rounded-full bg-text-tertiary" />
-            本应用记下的
-          </span>
-        </div>
+        {months.length > 0 && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {months.map(({ month, hasRecords }) => (
+              <button
+                key={month}
+                type="button"
+                onClick={() => setSelectedMonth(month)}
+                className={clsx(
+                  'px-2.5 py-1 rounded text-xs transition-colors',
+                  selectedMonth === month
+                    ? 'bg-accent-muted text-accent font-medium'
+                    : hasRecords
+                      ? 'text-text-secondary hover:text-text-primary'
+                      : 'text-text-muted/60'
+                )}
+              >
+                {formatMonthChinese(month)}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-auto px-6 pb-6">
+        {moduleHint && (
+          <p className="text-sm text-text-muted mb-4">{moduleHint}</p>
+        )}
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="animate-spin w-6 h-6 border-2 border-accent border-t-transparent rounded-full" />
@@ -124,6 +215,9 @@ export function TimeMachineView() {
                   />
                 );
               })}
+            {!moduleHint && Object.keys(groupedByMonth).length === 0 && (
+              <p className="text-sm text-text-muted">这个月还没有记录。</p>
+            )}
           </div>
         )}
       </div>
@@ -244,52 +338,91 @@ function RecordRow({ record }: { record: ListeningRecord }) {
   );
 }
 
-const PLAY_TASTE_LOCKED =
-  '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。';
+const PLAY_TASTE_LOCKED = NO_OFFICIAL_PLAYABLE_NEXT_STEP;
 
 function DayDetailView({
   day,
   onBack,
+  onRefreshDay,
 }: {
   day: DayHistory;
   onBack: () => void;
+  onRefreshDay: (date: string) => Promise<void>;
 }) {
   const [playingTaste, setPlayingTaste] = useState(false);
-  const [tasteLocked, setTasteLocked] = useState(!day.hasOfficialRecords);
-  const [tasteMessage, setTasteMessage] = useState<string | null>(
-    !day.hasOfficialRecords ? PLAY_TASTE_LOCKED : null
-  );
+  const [tasteOverride, setTasteOverride] = useState<{
+    locked: boolean;
+    message: string | null;
+  } | null>(null);
+  const [relationship, setRelationship] = useState<ListenRelationshipDto | null>(null);
 
-  const handlePlayTaste = async () => {
-    setPlayingTaste(true);
-    setTasteMessage(null);
-    try {
-      const api = getApiClient();
-      const result = await api.timeMachine.playTaste(day.date);
-      if (!result.canPlay) {
-        const reason = result.reason?.trim();
-        const useReason =
-          reason &&
-          (reason === PLAY_TASTE_LOCKED || reason.includes('干净壳'));
-        setTasteLocked(true);
-        setTasteMessage(useReason ? reason : PLAY_TASTE_LOCKED);
-      } else {
-        setTasteLocked(false);
-        setTasteMessage(null);
-      }
-    } catch {
-      setTasteLocked(false);
-      setTasteMessage('播放失败，请重试');
-    } finally {
-      setPlayingTaste(false);
-    }
-  };
+  useEffect(() => {
+    void onRefreshDay(day.date);
+    // intentionally once on open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day.date]);
+
+  const tasteLocked = tasteOverride?.locked ?? !day.hasOfficialRecords;
+  const tasteMessage =
+    tasteOverride?.message ??
+    (!day.hasOfficialRecords ? PLAY_TASTE_LOCKED : null);
 
   const mostPlayed = day.records.reduce((max, r) =>
     r.playCount > (max?.playCount || 0) ? r : max, day.records[0]
   );
 
+  useEffect(() => {
+    if (!mostPlayed?.workId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const api = getApiClient();
+        const data = await api.timeMachine.getRelationship(
+          mostPlayed.workId!,
+          day.date
+        );
+        if (!cancelled) setRelationship(data);
+      } catch {
+        if (!cancelled) setRelationship(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [mostPlayed, day.date]);
+
+  const handlePlayTaste = async () => {
+    setPlayingTaste(true);
+    setTasteOverride({ locked: false, message: null });
+    try {
+      const api = getApiClient();
+      // Exact Nolan: POST .../play-taste → 409 NO_OFFICIAL_PLAYABLE on-canvas (no modal).
+      const result = await api.timeMachine.playTaste(day.date);
+      if (!result.canPlay) {
+        setTasteOverride({
+          locked: true,
+          message:
+            result.code === NO_OFFICIAL_PLAYABLE ||
+            result.reason?.includes('干净壳')
+              ? result.reason || PLAY_TASTE_LOCKED
+              : result.reason || PLAY_TASTE_LOCKED,
+        });
+      } else {
+        setTasteOverride({ locked: false, message: null });
+      }
+    } catch {
+      setTasteOverride({ locked: false, message: '播放失败，请重试' });
+    } finally {
+      setPlayingTaste(false);
+    }
+  };
+
   const showLockedCopy = tasteLocked || !day.hasOfficialRecords;
+  const points = relationship?.points || [];
+  const maxCount = Math.max(
+    1,
+    ...points.map((p) => p.officialCount + p.localCount)
+  );
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -377,31 +510,62 @@ function DayDetailView({
               </div>
 
               <div className="mt-6 p-4 bg-bg-surface rounded-lg">
-                <div className="h-16 flex items-end justify-between gap-1">
-                  {[35, 55, 42, 70, 48, 62, 40, 78, 52, 66, 45, 58].map((height, i) => (
-                    <div
-                      key={i}
-                      className="flex-1 bg-accent/30 rounded-t"
-                      style={{ height: `${height}%` }}
-                    />
-                  ))}
-                </div>
-                <div className="flex justify-between text-xs text-text-muted mt-2">
-                  <span>2024.03 开始反复听</span>
-                  <span>2026.11 被找回来</span>
-                </div>
+                {points.length > 0 ? (
+                  <>
+                    <div className="h-16 flex items-end justify-between gap-1">
+                      {points.slice(-12).map((point) => {
+                        const total = point.officialCount + point.localCount;
+                        const height = Math.max(8, Math.round((total / maxCount) * 100));
+                        return (
+                          <div
+                            key={point.weekStart}
+                            className="flex-1 bg-accent/30 rounded-t"
+                            style={{ height: `${height}%` }}
+                            title={`${point.weekStart}: ${total}`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="flex justify-between text-xs text-text-muted mt-2">
+                      <span>
+                        {relationship?.phases.startedRepeating
+                          ? `${relationship.phases.startedRepeating} 开始反复听`
+                          : '次数起伏'}
+                      </span>
+                      <span>
+                        {relationship?.phases.returned
+                          ? `${relationship.phases.returned} 被找回来`
+                          : ''}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm text-text-muted">
+                    关系曲线数据不足时只展示已有次数，不编造阶段文案。
+                  </p>
+                )}
               </div>
 
-              <div className="mt-4 flex gap-4 text-center">
-                <div>
-                  <div className="text-2xl font-semibold text-text-primary">11月</div>
-                  <div className="text-xs text-text-muted">再次回到当天常听</div>
+              {(relationship?.phases.cooledOff || relationship?.phases.returned) && (
+                <div className="mt-4 flex gap-4 text-center">
+                  {relationship.phases.returned && (
+                    <div>
+                      <div className="text-2xl font-semibold text-text-primary">
+                        {relationship.phases.returned.slice(0, 7)}
+                      </div>
+                      <div className="text-xs text-text-muted">再次回到当天常听</div>
+                    </div>
+                  )}
+                  {relationship.phases.cooledOff && (
+                    <div>
+                      <div className="text-2xl font-semibold text-text-primary">
+                        {relationship.phases.cooledOff.slice(0, 7)}
+                      </div>
+                      <div className="text-xs text-text-muted">中间冷掉的起点</div>
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <div className="text-2xl font-semibold text-text-primary">14 个月</div>
-                  <div className="text-xs text-text-muted">中间几乎没听</div>
-                </div>
-              </div>
+              )}
             </div>
           )}
         </div>

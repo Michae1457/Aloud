@@ -2,9 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
+import { useDecksStore } from '@/store/decks';
 import type { TrackVersion } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
@@ -17,9 +22,12 @@ export function ParallelLivesPanel() {
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const currentTrack = usePlaybackStore((s) => s.state.currentTrack);
+  const deckA = useDecksStore((s) => s.deckA);
+  const deckB = useDecksStore((s) => s.deckB);
 
   const [versions, setVersions] = useState<TrackVersion[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hint, setHint] = useState<string | null>(null);
   const [confirmingPreview, setConfirmingPreview] = useState<TrackVersion | null>(null);
   const [loadToDeckVersion, setLoadToDeckVersion] = useState<TrackVersion | null>(null);
 
@@ -28,24 +36,58 @@ export function ParallelLivesPanel() {
 
     const loadVersions = async () => {
       setLoading(true);
+      setHint(null);
       try {
         const api = getApiClient();
-        const data = await api.parallelLives.getVersions(parallelLivesTrackId);
+        const reachable = await api.readiness.listenReachable();
+        if (!reachable) {
+          setVersions([]);
+          setHint(
+            'Parallel Lives 只接 /v1/listen。启动 aloud-listen 后会列出版本；不在此硬接官方检索。'
+          );
+          return;
+        }
+        // Exact Nolan: GET /v1/listen/parallel-lives?recordingId= or ?workId=
+        // Optional layer / deckA / deckB. Never official-import or catalog search.
+        const query: { recordingId?: string; workId?: string } = {
+          recordingId: parallelLivesTrackId,
+        };
+        if (activeEngine === 'file' && parallelLivesTrackId) {
+          try {
+            const stats = await api.parallelLives.getStats({
+              fileId: parallelLivesTrackId,
+            });
+            if (stats.workId) query.workId = stats.workId;
+          } catch {
+            // stats optional — still query by recordingId
+          }
+        }
+        const data = await api.parallelLives.getVersions(query, {
+          layer: activeEngine,
+          deckA: deckA.track?.filePath || deckA.track?.id,
+          deckB: deckB.track?.filePath || deckB.track?.id,
+        });
         setVersions(data);
-      } catch (error) {
-        console.error('Failed to load versions:', error);
+        if (data.length === 0) {
+          setHint(
+            '暂无其他版本。listen 未返回条目时不补非官方检索，也不调用 official-import；缺字段保持空态。'
+          );
+        }
+      } catch {
+        setVersions([]);
+        setHint('加载对照失败。');
       } finally {
         setLoading(false);
       }
     };
 
     loadVersions();
-  }, [parallelLivesTrackId]);
+  }, [parallelLivesTrackId, activeEngine, deckA.track, deckB.track]);
 
   const handleVersionAction = (version: TrackVersion) => {
     switch (version.listenAction) {
       case 'switch_in_shell':
-        handleSwitchInShell(version);
+        void handleSwitchInShell(version);
         break;
       case 'preview_leave_deck':
         setLoadToDeckVersion(null);
@@ -61,38 +103,82 @@ export function ParallelLivesPanel() {
   };
 
   const handleSwitchInShell = async (version: TrackVersion) => {
-    const api = getApiClient();
-    await api.parallelLives.switchToVersion(version.id);
+    try {
+      const api = getApiClient();
+      // Playback goes through Hayden shell; version list stays /v1/listen only.
+      await api.parallelLives.switchToVersion(version.id);
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+        setHint(error.message);
+      } else {
+        setHint('切换失败。对照只使用 /v1/listen，不补非官方检索。');
+      }
+    }
   };
 
   const handlePreviewLeaveDeck = async (listen: boolean) => {
     if (!confirmingPreview) return;
 
     if (listen) {
+      const api = getApiClient();
       if (activeEngine === 'file') {
         setEngineSwitching(true, '已离开双盘，回到干净播放壳试听流媒体版本。A、B 盘仍保留。');
+        try {
+          // Exact: /v1/practice/sessions/:id/preserve then hand-off/to-official
+          await api.fileEngine.preserveSession();
+        } catch {
+          // keep going — preserve is best-effort
+        }
         setActiveEngine('official');
         setTimeout(() => setEngineSwitching(false), 2000);
       }
-      const api = getApiClient();
-      await api.parallelLives.previewVersion(confirmingPreview.id);
+      try {
+        await api.parallelLives.previewVersion(confirmingPreview.id);
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+          setHint(error.message);
+        } else {
+          setHint('试听失败。缺少 listen 官方 ID 时不绕行走非官方接口。');
+        }
+      }
     }
     setConfirmingPreview(null);
   };
 
-  const handleLoadToDeck = async () => {
+  const handleLoadToDeck = async (deck: 'A' | 'B') => {
     if (!loadToDeckVersion) return;
-
-    setActiveEngine('file');
-    setCurrentView('after-hours');
-    closeParallelLives();
+    const api = getApiClient();
+    try {
+      // fileId from /v1/listen/recordings → /v1/engine/decks/:deck/load
+      await api.parallelLives.loadVersionToDeck(loadToDeckVersion.id, deck);
+      setActiveEngine('file');
+      setCurrentView('after-hours');
+      closeParallelLives();
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.isStreamRejected()) {
+        setHint(STREAM_REJECTED_NEXT_STEP);
+      } else if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+        setHint(error.message);
+      } else {
+        setHint('上盘失败。确认该版本在 listen 里已有对应文件 ID。');
+      }
+    }
     setLoadToDeckVersion(null);
   };
 
-  const handleReturnToAfterHours = () => {
+  const handleReturnToAfterHours = async () => {
+    const api = getApiClient();
+    setEngineSwitching(true, '回到 After Hours…');
+    try {
+      await api.player.stop();
+      await api.fileEngine.resumeSession();
+    } catch {
+      // still navigate
+    }
     setActiveEngine('file');
     setCurrentView('after-hours');
     closeParallelLives();
+    setEngineSwitching(false, null);
   };
 
   if (!parallelLivesTrackId) return null;
@@ -115,6 +201,7 @@ export function ParallelLivesPanel() {
         <p className="text-sm text-text-secondary">
           在同一个播放壳里切换。不另开一层，不打断收听。
         </p>
+        {hint && <p className="text-xs text-text-muted mt-2">{hint}</p>}
       </div>
 
       <div className="flex-1 overflow-auto p-4">
@@ -132,7 +219,7 @@ export function ParallelLivesPanel() {
               <VersionRow
                 key={version.id}
                 version={version}
-                isPlaying={currentTrack?.id === version.trackId && version.versionType === 'studio'}
+                isPlaying={currentTrack?.id === version.id}
                 onAction={() => handleVersionAction(version)}
               />
             ))}
@@ -146,7 +233,7 @@ export function ParallelLivesPanel() {
             variant="ghost"
             size="sm"
             className="w-full"
-            onClick={handleReturnToAfterHours}
+            onClick={() => void handleReturnToAfterHours()}
           >
             回到 After Hours
           </Button>
@@ -175,10 +262,20 @@ export function ParallelLivesPanel() {
             放到哪一路？默认不覆盖正在练的那一路。
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" onClick={() => handleLoadToDeck()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => handleLoadToDeck('A')}
+              disabled={Boolean(deckA.track)}
+            >
               放到 A 盘
             </Button>
-            <Button variant="primary" size="sm" onClick={() => handleLoadToDeck()}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => handleLoadToDeck('B')}
+              disabled={Boolean(deckB.track)}
+            >
               放到 B 盘
             </Button>
             <Button variant="ghost" size="sm" onClick={() => setLoadToDeckVersion(null)}>

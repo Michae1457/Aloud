@@ -1,18 +1,22 @@
 /**
  * Thin desktop bridge: discover aloud-core and optionally invoke Hayden's
- * `/v1` playback/layer commands via Tauri IPC.
+ * `/v1` playback/layer commands via Tauri IPC (PR #7).
  *
  * No secrets cross this boundary. Official streaming stays on
  * `/v1/official-player/*`; layer changes use `/v1/playback/hand-off/*`.
+ * Do not rewrite src-tauri from the frontend wiring PR.
  */
 
 type TauriInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 function getInvoke(): TauriInvoke | null {
   if (typeof window === 'undefined') return null;
-  const tauri = (window as unknown as { __TAURI__?: { core?: { invoke?: TauriInvoke } } })
-    .__TAURI__;
-  return tauri?.core?.invoke ?? null;
+  // Tauri 2 may expose either __TAURI__.core.invoke or __TAURI_INTERNALS__.invoke
+  const w = window as unknown as {
+    __TAURI__?: { core?: { invoke?: TauriInvoke } };
+    __TAURI_INTERNALS__?: { invoke?: TauriInvoke };
+  };
+  return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke ?? null;
 }
 
 export function isTauriShell(): boolean {
@@ -54,11 +58,27 @@ export async function invokeHandoffToOfficial(body: {
   return invoke('handoff_to_official', { body });
 }
 
+/**
+ * Official Quiet Room player via Hayden IPC.
+ * Confirmed live actions: play / pause / resume / stop / volume / state / queue.
+ * Do not call seek through this bridge from the live UI path (typed gap).
+ */
 export async function invokeOfficialPlayer(
   action: string,
-  body?: Record<string, unknown>,
+  body?: Record<string, unknown>
 ): Promise<unknown> {
   const invoke = getInvoke();
   if (!invoke) throw new Error('Not running inside the Tauri shell');
   return invoke('official_player', { action, body });
+}
+
+/** Opaque path tokens from the native picker (Hayden `pick_files`). */
+export async function invokePickFiles(): Promise<string[]> {
+  const invoke = getInvoke();
+  if (!invoke) return [];
+  try {
+    return (await invoke<string[]>('pick_files')) || [];
+  } catch {
+    return [];
+  }
 }
