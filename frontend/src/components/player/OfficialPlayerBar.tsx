@@ -171,7 +171,7 @@ export function OfficialPlayerBar() {
       )}
 
       <div className="h-20 flex items-center px-4 gap-4">
-        <div className="flex items-center gap-3 w-64">
+        <div className="flex items-center gap-3 w-64 flex-shrink-0">
           <Cover
             src={currentTrack.coverUrl}
             alt={currentTrack.title}
@@ -194,45 +194,48 @@ export function OfficialPlayerBar() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={handlePrev}
-            className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
-          >
-            <PrevIcon />
-          </button>
-          <button
-            onClick={handlePlayPause}
-            className="w-10 h-10 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent-hover transition-colors"
-          >
-            {isPlaying ? <PauseIcon /> : <PlayIcon />}
-          </button>
-          <button
-            onClick={handleNext}
-            className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
-          >
-            <NextIcon />
-          </button>
-        </div>
-
-        <div className="flex-1 flex items-center gap-3">
-          <span className="tabular-nums text-xs text-text-secondary w-10 text-right">
-            {formatPlaybackTime(position)}
-          </span>
-          <div className="flex-1 relative">
-            <Waveform
-              position={position}
-              duration={duration}
-              height={32}
-              onClick={handleSeek}
-            />
+        <div className="flex-1 flex flex-col items-center justify-center gap-1.5 min-w-0 px-2">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handlePrev}
+              className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+            >
+              <PrevIcon />
+            </button>
+            <button
+              onClick={handlePlayPause}
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent-hover transition-colors"
+            >
+              {isPlaying ? <PauseIcon /> : <PlayIcon />}
+            </button>
+            <button
+              onClick={handleNext}
+              className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+            >
+              <NextIcon />
+            </button>
           </div>
-          <span className="tabular-nums text-xs text-text-secondary w-10">
-            {formatPlaybackTime(duration)}
-          </span>
+          <div className="w-full max-w-xl flex items-center gap-3">
+            <span className="tabular-nums text-xs text-text-primary/80 w-10 text-right">
+              {formatPlaybackTime(position)}
+            </span>
+            <div className="flex-1 relative">
+              <Waveform
+                position={position}
+                duration={duration}
+                height={28}
+                color="#5a5a62"
+                progressColor="var(--accent-primary)"
+                onClick={handleSeek}
+              />
+            </div>
+            <span className="tabular-nums text-xs text-text-primary/80 w-10">
+              {formatPlaybackTime(duration)}
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <Button
             variant="ghost"
             size="sm"

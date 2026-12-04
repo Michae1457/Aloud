@@ -4,14 +4,14 @@ import { clsx } from 'clsx';
 import type { CuePoint } from '@/types';
 
 const PAD_COLORS = [
-  '#ef4444',
-  '#f97316',
-  '#eab308',
-  '#22c55e',
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
-  '#14b8a6',
+  '#E23D28',
+  '#F0A000',
+  '#E8D84A',
+  '#3CB86A',
+  '#2AA8C4',
+  '#3B6FE0',
+  '#8A4FE0',
+  '#E04A9A',
 ];
 
 interface HotCuePadsProps {
@@ -45,18 +45,17 @@ export function HotCuePads({
         return (
           <button
             key={id}
+            type="button"
             onClick={() => handleClick(id)}
-            className={clsx(
-              'aspect-square rounded-lg font-medium text-sm transition-all',
-              'active:scale-95',
+            className={clsx('pad-slot', isActive ? 'is-on' : 'is-off')}
+            style={
               isActive
-                ? 'text-white shadow-lg'
-                : 'bg-bg-surface text-text-muted hover:bg-bg-hover'
-            )}
-            style={isActive ? {
-              backgroundColor: color,
-              boxShadow: `0 4px 12px ${color}40`,
-            } : undefined}
+                ? {
+                    background: `linear-gradient(180deg, ${color} 0%, color-mix(in srgb, ${color} 72%, #000) 100%)`,
+                    boxShadow: `inset 0 1px 0 rgba(255,255,255,0.28), 0 0 10px ${color}55`,
+                  }
+                : undefined
+            }
           >
             {id}
           </button>
@@ -86,37 +85,46 @@ export function TransportButtons({
   return (
     <div className={clsx('flex gap-2', className)}>
       <button
+        type="button"
         onClick={onCue}
         className="px-3 py-1.5 rounded bg-bg-surface text-text-secondary text-sm hover:bg-bg-hover transition-colors"
       >
         Cue
       </button>
       <button
+        type="button"
         onClick={onPlay}
         className={clsx(
           'px-3 py-1.5 rounded text-sm transition-colors',
           isPlaying
-            ? 'bg-accent text-bg-base'
+            ? 'bg-accent text-accent-fg'
             : 'bg-bg-surface text-text-secondary hover:bg-bg-hover'
         )}
       >
         Play
       </button>
       <button
+        type="button"
         onClick={onSync}
         className={clsx(
           'px-3 py-1.5 rounded text-sm transition-colors',
           syncEnabled
-            ? 'bg-accent text-bg-base'
+            ? 'bg-accent text-accent-fg'
             : 'bg-bg-surface text-text-secondary hover:bg-bg-hover'
         )}
       >
         锁调
       </button>
-      <button className="px-2 py-1.5 rounded bg-bg-surface text-text-muted text-xs hover:bg-bg-hover transition-colors">
+      <button
+        type="button"
+        className="px-2 py-1.5 rounded bg-bg-surface text-text-secondary text-xs hover:bg-bg-hover transition-colors"
+      >
         1/2
       </button>
-      <button className="px-2 py-1.5 rounded bg-bg-surface text-text-muted text-xs hover:bg-bg-hover transition-colors">
+      <button
+        type="button"
+        className="px-2 py-1.5 rounded bg-bg-surface text-text-secondary text-xs hover:bg-bg-hover transition-colors"
+      >
         ×2
       </button>
     </div>

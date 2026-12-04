@@ -43,19 +43,14 @@ export function Sidebar() {
           })}
         </nav>
 
-        <div className="px-3 py-2">
+        <div className="px-3 pb-4">
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="w-full text-left px-3 py-2 rounded-md text-sm text-text-secondary hover:text-text-primary transition-colors"
+            className="w-full text-left px-[19px] py-2 text-sm text-[#C6C6CC] hover:text-text-primary transition-colors"
           >
             设置
           </button>
-        </div>
-
-        <div className="px-5 py-4 text-[11px] leading-relaxed text-text-muted">
-          <p>无广告，无营销弹窗</p>
-          <p>其他平台槽位已预留</p>
         </div>
       </aside>
 

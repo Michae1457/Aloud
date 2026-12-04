@@ -102,7 +102,7 @@ export function Fader({
   return (
     <div className={clsx('flex flex-col items-center gap-1', className)}>
       {label && (
-        <span className="text-xs text-text-muted">{label}</span>
+        <span className="text-xs text-text-secondary">{label}</span>
       )}
       <div
         ref={trackRef}
@@ -251,7 +251,7 @@ export function Knob({
   return (
     <div className={clsx('flex flex-col items-center gap-1', className)}>
       {label && (
-        <span className="text-xs text-text-muted">{label}</span>
+        <span className="text-xs text-text-secondary">{label}</span>
       )}
       <div
         ref={knobRef}

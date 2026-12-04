@@ -18,6 +18,7 @@ import { JogWheel } from './components/JogWheel';
 import { DeckWaveform } from './components/DeckWaveform';
 import { HotCuePads, TransportButtons } from './components/HotCuePads';
 import { MixerPanel } from './components/MixerPanel';
+import { Fader } from './components/Fader';
 
 type ViewState = 'empty' | 'one' | 'both';
 
@@ -34,7 +35,6 @@ export function AfterHoursView() {
 
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
-  const openParallelLives = useAppStore((s) => s.openParallelLives);
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
 
   const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
@@ -325,6 +325,10 @@ export function AfterHoursView() {
           onNudge={(dir) => handleNudge('A', dir)}
           onTriggerCue={(id) => handleTriggerCue('A', id)}
           onSetCue={(id) => handleSetCue('A', id)}
+          onPitch={(pitch) => {
+            updateDeck('A', { pitch });
+            void getApiClient().fileEngine.setPitch('A', pitch);
+          }}
           onSync={() => {
             const next = !syncEnabled.A;
             setSync('A', next);
@@ -359,26 +363,16 @@ export function AfterHoursView() {
           onNudge={(dir) => handleNudge('B', dir)}
           onTriggerCue={(id) => handleTriggerCue('B', id)}
           onSetCue={(id) => handleSetCue('B', id)}
+          onPitch={(pitch) => {
+            updateDeck('B', { pitch });
+            void getApiClient().fileEngine.setPitch('B', pitch);
+          }}
           onSync={() => {
             const next = !syncEnabled.B;
             setSync('B', next);
             void getApiClient().fileEngine.setSync('B', next);
           }}
         />
-      </div>
-
-      <div className="flex-shrink-0 p-4 border-t border-border-subtle flex items-center justify-between">
-        <div className="text-xs text-text-muted">
-          左右声道分听，左主输出，右预听。播控只在盘上。
-        </div>
-        <div className="flex gap-2">
-          <Button variant="ghost" size="sm" onClick={() => openParallelLives(deckA.track?.id || '')}>
-            Parallel Lives
-          </Button>
-          <Button variant="secondary" size="sm">
-            保存 After Hours
-          </Button>
-        </div>
       </div>
     </div>
   );
@@ -396,8 +390,8 @@ function TopBar({ currentStep = 1 }: { currentStep?: number }) {
             <span
               className={
                 index === currentStep
-                  ? 'px-2 py-0.5 rounded-full bg-accent-muted text-accent font-medium'
-                  : 'text-text-muted'
+                  ? 'px-2 py-0.5 rounded border border-border-default text-text-primary font-medium'
+                  : 'text-text-secondary'
               }
             >
               {step}
@@ -405,9 +399,6 @@ function TopBar({ currentStep = 1 }: { currentStep?: number }) {
           </span>
         ))}
       </div>
-      <div className="flex-1" />
-      <span className="text-xs text-text-muted">Sync 可关</span>
-      <span className="text-xs text-text-muted">单独出电脑可左右声道分听</span>
     </header>
   );
 }
@@ -421,6 +412,7 @@ function DeckColumn({
   onNudge,
   onTriggerCue,
   onSetCue,
+  onPitch,
   onSync,
 }: {
   deck: 'A' | 'B';
@@ -431,12 +423,25 @@ function DeckColumn({
   onNudge: (direction: 'forward' | 'backward') => void;
   onTriggerCue: (cueId: number) => void;
   onSetCue: (cueId: number) => void;
+  onPitch: (pitch: number) => void;
   onSync: () => void;
 }) {
   const color = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
+  const tempoFader = (
+    <Fader
+      value={deckState.pitch}
+      min={-8}
+      max={8}
+      onChange={onPitch}
+      orientation="vertical"
+      label="速度"
+      height={160}
+      width={22}
+    />
+  );
 
   return (
-    <div className="flex-1 flex flex-col p-4 gap-4">
+    <div className="flex-1 flex flex-col p-4 gap-4 min-w-0">
       <div className="flex items-start gap-4">
         <div
           className="text-sm font-medium px-2 py-1 rounded"
@@ -459,25 +464,35 @@ function DeckColumn({
         )}
       </div>
 
-      <div className="flex-1 flex items-center justify-center">
+      <div className="flex-1 flex items-center justify-center gap-4">
+        {deck === 'B' && tempoFader}
         <JogWheel
           deck={deck}
           position={deckState.position}
           duration={deckState.track?.duration || 0}
           isPlaying={deckState.isPlaying}
+          coverUrl={deckState.track?.coverUrl}
+          coverTitle={deckState.track?.title}
           onScratch={onScratch}
           onNudge={onNudge}
           className="w-48 h-48"
         />
+        {deck === 'A' && tempoFader}
       </div>
 
-      <HotCuePads
-        cuePoints={deckState.cuePoints}
-        activeCues={deckState.activeCues}
-        onTrigger={onTriggerCue}
-        onSet={onSetCue}
-        className="w-48 mx-auto"
-      />
+      <div className="relative w-48 mx-auto">
+        <HotCuePads
+          cuePoints={deckState.cuePoints}
+          activeCues={deckState.activeCues}
+          onTrigger={onTriggerCue}
+          onSet={onSetCue}
+        />
+        {deck === 'B' && deckState.track && (
+          <div className="absolute -top-8 right-0 px-2 py-1 rounded bg-bg-elevated border border-border-subtle text-[11px] text-text-primary shadow-lg whitespace-nowrap">
+            对上拍后再起 B 盘
+          </div>
+        )}
+      </div>
 
       <TransportButtons
         isPlaying={deckState.isPlaying}
@@ -487,14 +502,6 @@ function DeckColumn({
         syncEnabled={syncEnabled}
         className="justify-center"
       />
-
-      {deck === 'B' && deckState.track && (
-        <div className="text-center">
-          <Button variant="ghost" size="sm">
-            对上拍后再起 B 盘
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
