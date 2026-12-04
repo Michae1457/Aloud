@@ -9,13 +9,8 @@ import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { formatPlaybackTime } from '@/lib/formatTime';
 import { Waveform } from './Waveform';
-
-function formatTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
 
 type ScrobbleSession = {
   track: Track;
@@ -222,7 +217,7 @@ export function OfficialPlayerBar() {
 
         <div className="flex-1 flex items-center gap-3">
           <span className="tabular-nums text-xs text-text-secondary w-10 text-right">
-            {formatTime(position)}
+            {formatPlaybackTime(position)}
           </span>
           <div className="flex-1 relative">
             <Waveform
@@ -233,7 +228,7 @@ export function OfficialPlayerBar() {
             />
           </div>
           <span className="tabular-nums text-xs text-text-secondary w-10">
-            {formatTime(duration)}
+            {formatPlaybackTime(duration)}
           </span>
         </div>
 

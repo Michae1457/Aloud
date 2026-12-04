@@ -222,7 +222,37 @@ export function createMockApiClient(): AloudApiClient {
       fileEngineReachable: async () => true,
     },
     auth: {
-      getStatus: async () => ({ loggedIn: false }),
+      getStatus: async () => ({
+        loggedIn: false,
+        credentialsConfigured: true,
+      }),
+      startLogin: async () => ({
+        state: 'qrPending' as const,
+        qrDataUrl:
+          'data:image/svg+xml,' +
+          encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#fff"/><text x="60" y="64" text-anchor="middle" font-size="12">mock QR</text></svg>'
+          ),
+        qrKey: 'mock-qr',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        loginUrl: 'https://music.163.com',
+      }),
+      waitLogin: async () => ({
+        state: 'qrPending' as const,
+        qrDataUrl:
+          'data:image/svg+xml,' +
+          encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#fff"/><text x="60" y="64" text-anchor="middle" font-size="12">mock QR</text></svg>'
+          ),
+        qrKey: 'mock-qr',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        loginUrl: 'https://music.163.com',
+      }),
+      logout: async () => undefined,
+      subscribeStatus: (callback) => {
+        void callback({ loggedIn: false, credentialsConfigured: true });
+        return () => undefined;
+      },
     },
     library: {
       listAssets: async () => MOCK_TRACKS.filter((t) => t.fileConfirmed),

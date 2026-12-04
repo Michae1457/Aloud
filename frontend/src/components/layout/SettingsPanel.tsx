@@ -1,9 +1,12 @@
 'use client';
 
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { useAppStore } from '@/store/app';
 import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
+import { getApiClient } from '@/api';
+import type { AuthStatusDto, LoginStateDto } from '@/api/contracts';
 
 const THEMES: { id: Theme; label: string; color: string }[] = [
   { id: 'ivory', label: '象牙（默认）', color: '#e6d9c4' },
@@ -20,7 +23,165 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
 
+  const [status, setStatus] = useState<AuthStatusDto | null>(null);
+  const [loginState, setLoginState] = useState<LoginStateDto | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const closedRef = useRef(false);
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const next = await getApiClient().auth.getStatus();
+      if (closedRef.current) return;
+      setStatus(next);
+      if (next?.loggedIn) {
+        setLoginState(null);
+        stopPolling();
+      }
+    } catch {
+      if (closedRef.current) return;
+      setStatus(null);
+      setError('无法读取官方登录状态');
+    }
+  }, [stopPolling]);
+
+  const handleLoginState = useCallback(
+    (state: LoginStateDto) => {
+      if (closedRef.current) return;
+      setLoginState(state);
+      if (state.state === 'success') {
+        stopPolling();
+        setBusy(false);
+        setError(null);
+        void refreshStatus();
+      } else if (state.state === 'failed') {
+        stopPolling();
+        setBusy(false);
+        setError(state.message);
+      } else if (state.state === 'cancelled') {
+        stopPolling();
+        setBusy(false);
+        setError('登录已取消');
+      }
+    },
+    [refreshStatus, stopPolling]
+  );
+
+  const pollWait = useCallback(async () => {
+    try {
+      const state = await getApiClient().auth.waitLogin();
+      handleLoginState(state);
+    } catch (err) {
+      if (closedRef.current) return;
+      stopPolling();
+      setBusy(false);
+      setLoginState(null);
+      setError(err instanceof Error ? err.message : '登录等待失败，请重试');
+    }
+  }, [handleLoginState, stopPolling]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      closedRef.current = true;
+      stopPolling();
+      return;
+    }
+
+    closedRef.current = false;
+    let unsub: (() => void) | undefined;
+
+    void (async () => {
+      // Reset login UI when opening (async so we avoid sync setState-in-effect lint).
+      setLoginState(null);
+      setBusy(false);
+      setError(null);
+
+      try {
+        const next = await getApiClient().auth.getStatus();
+        if (closedRef.current) return;
+        setStatus(next);
+        if (next?.loggedIn) setLoginState(null);
+      } catch {
+        if (closedRef.current) return;
+        setStatus(null);
+        setError('无法读取官方登录状态');
+      }
+
+      try {
+        unsub = getApiClient().auth.subscribeStatus((next) => {
+          if (closedRef.current) return;
+          setStatus(next);
+          if (next.loggedIn) {
+            setLoginState(null);
+            stopPolling();
+          }
+        });
+      } catch {
+        // HTTP status above is enough when WS is unavailable
+      }
+    })();
+
+    return () => {
+      closedRef.current = true;
+      stopPolling();
+      unsub?.();
+    };
+  }, [isOpen, stopPolling]);
+
+  const handleStartLogin = async () => {
+    setBusy(true);
+    setError(null);
+    stopPolling();
+    try {
+      const state = await getApiClient().auth.startLogin();
+      handleLoginState(state);
+      if (state.state === 'qrPending' || state.state === 'qrScanned') {
+        setBusy(false);
+        pollRef.current = setInterval(() => {
+          void pollWait();
+        }, 1500);
+      } else {
+        setBusy(false);
+      }
+    } catch (err) {
+      stopPolling();
+      setBusy(false);
+      setLoginState(null);
+      setError(err instanceof Error ? err.message : '无法开始官方登录');
+    }
+  };
+
+  const handleLogout = async () => {
+    setBusy(true);
+    setError(null);
+    stopPolling();
+    try {
+      await getApiClient().auth.logout();
+      setLoginState(null);
+      await refreshStatus();
+      setBusy(false);
+    } catch (err) {
+      setBusy(false);
+      setError(err instanceof Error ? err.message : '退出登录失败');
+    }
+  };
+
   if (!isOpen) return null;
+
+  const loggedIn = Boolean(status?.loggedIn);
+  const nickname =
+    status?.user?.nickname || status?.nickname || status?.displayName || null;
+  const qrPending = loginState?.state === 'qrPending' ? loginState : null;
+  const credentialsBlocked = status?.credentialsConfigured === false;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
@@ -66,9 +227,87 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
         <section className="mb-6">
           <h3 className="text-sm font-medium text-text-secondary mb-3">曲库来源</h3>
           <div className="space-y-2">
-            <div className="flex items-center justify-between p-3 rounded-lg bg-bg-surface">
-              <span className="text-text-primary">网易云音乐</span>
-              <span className="text-xs text-accent">已连接</span>
+            <div className="p-3 rounded-lg bg-bg-surface space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-text-primary">网易云音乐</span>
+                <span
+                  className={clsx(
+                    'text-xs',
+                    loggedIn ? 'text-accent' : 'text-text-muted'
+                  )}
+                >
+                  {loggedIn
+                    ? nickname
+                      ? `已登录 · ${nickname}`
+                      : '已登录'
+                    : status
+                      ? '未登录'
+                      : '状态未知'}
+                </span>
+              </div>
+
+              {error && <p className="text-xs text-text-muted">{error}</p>}
+
+              {credentialsBlocked && (
+                <p className="text-xs text-text-muted">
+                  官方凭证未配置，无法开始登录。
+                </p>
+              )}
+
+              {qrPending && (
+                <div className="space-y-2">
+                  {/* Data URL from /v1/auth — plain img avoids next/image remote config. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={qrPending.qrDataUrl}
+                    alt="官方登录二维码"
+                    className="w-44 h-44 mx-auto bg-white rounded"
+                  />
+                  <p className="text-xs text-text-muted text-center">
+                    使用网易云音乐 App 扫码登录
+                  </p>
+                  {qrPending.loginUrl && (
+                    <p className="text-xs text-center">
+                      <a
+                        href={qrPending.loginUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-accent hover:underline"
+                      >
+                        打开登录链接
+                      </a>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {loginState?.state === 'qrScanned' && (
+                <p className="text-xs text-text-muted text-center">
+                  已扫码，请在手机上确认…
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {loggedIn ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleLogout()}
+                  >
+                    退出登录
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || credentialsBlocked}
+                    onClick={() => void handleStartLogin()}
+                  >
+                    {qrPending ? '刷新二维码' : '扫码登录'}
+                  </Button>
+                )}
+              </div>
             </div>
             <div className="flex items-center justify-between p-3 rounded-lg bg-bg-surface opacity-50">
               <span className="text-text-secondary">Spotify</span>
