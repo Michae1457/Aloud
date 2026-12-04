@@ -21,6 +21,102 @@ export const OFFICIAL_IMPORT_PENDING = 'OFFICIAL_IMPORT_PENDING';
 export const OFFICIAL_IMPORT_NEXT_STEP =
   '官方听歌记录导入仍待目录确认。前端不硬接 POST /v1/listen/official-import；本机账本与 Time Machine 仍可用。';
 
+/** Official play refused while the file layer is active. Two layers must not stack. */
+export const LAYER_CONFLICT = 'LAYER_CONFLICT';
+export const LAYER_CONFLICT_NEXT_STEP =
+  '文件层正在播放。先停掉 After Hours，再在干净壳里听。';
+
+/**
+ * Official target not ready (login, credentials, keychain, or the official player).
+ * One on-canvas line plus the next step — no dialog, no process names.
+ */
+export const OFFICIAL_PLAYBACK_NOT_READY = 'PLAYBACK_HANDOFF_TARGET_NOT_READY';
+export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP =
+  '干净壳还没准备好。到设置里完成官方登录后再试一次。';
+
+export const OFFICIAL_ORIGINAL_ID_NEXT_STEP =
+  '这首还没有官方曲目编号，暂时不能在干净壳播放。';
+
+const NOT_READY_CODES = new Set([
+  'PLAYBACK_HANDOFF_TARGET_NOT_READY',
+  'PLAYBACK_SERVICE_UNAVAILABLE',
+  'PLAYBACK_MPV_FAILED',
+  'LAYER_OFFICIAL_ENGINE_UNAVAILABLE',
+  'AUTH_NOT_LOGGED_IN',
+  'AUTH_CREDENTIALS_MISSING',
+  'AUTH_CREDENTIALS_INVALID',
+  'AUTH_SESSION_EXPIRED',
+]);
+
+/** Map aloud-core error codes onto the HTTP status the API actually uses. */
+export function statusForErrorCode(code: string | undefined): number | undefined {
+  switch (code) {
+    case 'LAYER_CONFLICT':
+    case 'PLAYBACK_HANDOFF_IN_PROGRESS':
+      return 409;
+    case 'PLAYBACK_HANDOFF_TARGET_NOT_READY':
+    case 'PLAYBACK_SERVICE_UNAVAILABLE':
+    case 'PLAYBACK_MPV_FAILED':
+    case 'LAYER_OFFICIAL_ENGINE_UNAVAILABLE':
+    case 'LAYER_FILE_ENGINE_UNAVAILABLE':
+    case 'PLAYBACK_HANDOFF_NO_LOCAL_FILE':
+      return 503;
+    case 'PLAYBACK_NO_SESSION':
+      return 404;
+    case 'PLAYBACK_SEEK_UNSUPPORTED':
+      return 501;
+    case 'AUTH_NOT_LOGGED_IN':
+    case 'AUTH_CREDENTIALS_MISSING':
+    case 'AUTH_CREDENTIALS_INVALID':
+    case 'AUTH_SESSION_EXPIRED':
+      return 401;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Status for a core envelope when the transport dropped the HTTP code
+ * (desktop IPC returns the JSON body either way).
+ */
+export function coreEnvelopeStatus(body: unknown, fallback = 200): number {
+  if (!body || typeof body !== 'object') return fallback;
+  const envelope = body as {
+    success?: boolean;
+    error?: { code?: string };
+  };
+  if (envelope.success === false || envelope.error) {
+    return (
+      statusForErrorCode(envelope.error?.code) ??
+      (fallback >= 400 ? fallback : 409)
+    );
+  }
+  return fallback;
+}
+
+/**
+ * One-line on-canvas copy for official shell failures.
+ * Returns null when the error is not one of the official-playback cases.
+ */
+export function officialShellNotice(error: unknown): string | null {
+  if (!(error instanceof ApiRequestError)) return null;
+  const blob = `${error.code}\n${error.message}`;
+  if (error.code === LAYER_CONFLICT || blob.includes('LAYER_CONFLICT')) {
+    return LAYER_CONFLICT_NEXT_STEP;
+  }
+  if (blob.includes('originalId is required')) {
+    return OFFICIAL_ORIGINAL_ID_NEXT_STEP;
+  }
+  if (
+    error.status === 503 ||
+    NOT_READY_CODES.has(error.code) ||
+    [...NOT_READY_CODES].some((code) => blob.includes(code))
+  ) {
+    return OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP;
+  }
+  return null;
+}
+
 /** Nolan play-taste: no track that can enter the official shell. */
 export const NO_OFFICIAL_PLAYABLE = 'NO_OFFICIAL_PLAYABLE';
 export const NO_OFFICIAL_PLAYABLE_NEXT_STEP =
@@ -78,8 +174,10 @@ export function unwrapCore<T>(body: unknown, status: number): T {
     error?: { code?: string; message?: string; recoveryHint?: string };
   };
   if (envelope.success === false || envelope.error) {
-    throw new ApiRequestError(status, {
-      code: envelope.error?.code || 'CORE_ERROR',
+    const code = envelope.error?.code || 'CORE_ERROR';
+    const mapped = statusForErrorCode(code);
+    throw new ApiRequestError(status >= 400 ? status : mapped ?? status, {
+      code,
       message: envelope.error?.message || 'aloud-core 请求失败',
       recoveryAction: envelope.error?.recoveryHint,
     });

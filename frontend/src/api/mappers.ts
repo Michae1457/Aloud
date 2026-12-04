@@ -90,7 +90,7 @@ export function mapOfficialPlayerState(
   fileExtras?: Partial<Track>
 ): PlaybackState {
   return {
-    isPlaying: dto.state === 'playing',
+    isPlaying: dto.state === 'playing' || dto.state === 'buffering',
     currentTrack: dto.currentTrack
       ? officialTrackToUi(dto.currentTrack, fileExtras)
       : null,

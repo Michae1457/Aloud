@@ -7,6 +7,7 @@ import {
   CATALOG_SEARCH_NEXT_STEP,
   CATALOG_SEARCH_PENDING,
   STREAM_REJECTED_NEXT_STEP,
+  officialShellNotice,
 } from '@/api';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
@@ -31,6 +32,7 @@ export function QuietRoomView() {
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchHint, setSearchHint] = useState<string | null>(null);
+  const [playbackNotice, setPlaybackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const api = getApiClient();
@@ -71,8 +73,17 @@ export function QuietRoomView() {
   }, []);
 
   const handlePlayTrack = async (track: Track) => {
-    const api = getApiClient();
-    await api.player.playTrack(track.id);
+    setPlaybackNotice(null);
+    try {
+      await getApiClient().player.playTrack(track.id, track.sourceId);
+    } catch (error) {
+      setPlaybackNotice(
+        officialShellNotice(error) ??
+          (error instanceof ApiRequestError && error.code === 'UNREACHABLE'
+            ? '连不上本机播放服务。确认应用已启动后再试一次。'
+            : '这首没有开始播放。再试一次。')
+      );
+    }
   };
 
   const handleAddToQueue = async (track: Track) => {
@@ -129,6 +140,9 @@ export function QuietRoomView() {
           )}
         </div>
       </header>
+      {playbackNotice && (
+        <p className="px-6 pb-2 text-sm text-text-muted">{playbackNotice}</p>
+      )}
 
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {searchQuery && searchResults ? (

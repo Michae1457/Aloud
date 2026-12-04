@@ -6,6 +6,7 @@ import {
   getApiClient,
   ApiRequestError,
   STREAM_REJECTED_NEXT_STEP,
+  officialShellNotice,
 } from '@/api';
 import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
@@ -107,12 +108,7 @@ export function ParallelLivesPanel() {
       // Playback goes through Hayden shell; version list stays /v1/listen only.
       await api.parallelLives.switchToVersion(version.id);
     } catch (error) {
-      if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-        // Missing field → omit action feedback that invents versions; soft fail only.
-        setHint('切换失败。');
-      } else {
-        setHint('切换失败。');
-      }
+      setHint(officialShellNotice(error) ?? '切换失败。');
     }
   };
 
@@ -135,11 +131,7 @@ export function ParallelLivesPanel() {
       try {
         await api.parallelLives.previewVersion(confirmingPreview.id);
       } catch (error) {
-        if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-          setHint('试听失败。');
-        } else {
-          setHint('试听失败。');
-        }
+        setHint(officialShellNotice(error) ?? '试听失败。');
       }
     }
     setConfirmingPreview(null);
