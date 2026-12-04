@@ -1,10 +1,11 @@
 //! Official service - unified access to NetEase features via ncm-cli.
 //!
-//! Catalog search / seek / official-import stay unconnected in this PR.
-//! Login and official play controls are wired through ncm-cli + mpv.
+//! Login, official play controls, and catalog search are wired through ncm-cli + mpv.
+//! Seek / official-import stay unconnected.
 
 use crate::auth::AuthService;
 use crate::credentials::{CredentialStore, KeychainProbeResult};
+use crate::gateway::{looks_like_quota_exceeded, OfficialGateway};
 use crate::mpv::mpv_available;
 use crate::ncm_cli::NcmCli;
 use crate::player::OfficialPlayer;
@@ -40,7 +41,7 @@ pub struct OfficialService {
     pub credentials: Arc<CredentialStore>,
     cli: RwLock<Option<NcmCli>>,
     config: OfficialServiceConfig,
-    quota_status: RwLock<QuotaStatus>,
+    gateway: OfficialGateway,
     /// True when keychain is usable and app credentials exist (auth path).
     official_ready_for_auth: RwLock<bool>,
 }
@@ -58,7 +59,7 @@ impl OfficialService {
             credentials,
             cli: RwLock::new(None),
             config,
-            quota_status: RwLock::new(QuotaStatus::default()),
+            gateway: OfficialGateway::new(),
             official_ready_for_auth: RwLock::new(false),
         }
     }
@@ -76,7 +77,7 @@ impl OfficialService {
             credentials,
             cli: RwLock::new(None),
             config,
-            quota_status: RwLock::new(QuotaStatus::default()),
+            gateway: OfficialGateway::new(),
             official_ready_for_auth: RwLock::new(false),
         }
     }
@@ -185,90 +186,238 @@ impl OfficialService {
 
     /// Get current quota status.
     pub async fn quota_status(&self) -> QuotaStatus {
-        self.quota_status.read().await.clone()
+        self.gateway.quota_status().await
     }
 
     /// Check if quota is exceeded.
     pub async fn is_quota_exceeded(&self) -> bool {
-        self.quota_status.read().await.exceeded
+        self.gateway.is_quota_exceeded().await
     }
 
-    /// Search the official catalog — intentionally unconnected this PR.
+    /// Search the official catalog via ncm-cli (cached / coalesced / quota-gated).
     pub async fn search(
         &self,
-        _query: &str,
-        _limit: u32,
-        _offset: u32,
+        query: &str,
+        limit: u32,
+        offset: u32,
     ) -> Result<CatalogSearchResponse, ApiError> {
-        self.check_prerequisites().await?;
-
-        if self.is_quota_exceeded().await {
+        let query = query.trim();
+        if query.is_empty() {
             return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "API quota exceeded. Official requests have been stopped.",
+                ErrorCode::CatalogNoResults,
+                "Search query `q` is required",
             ));
         }
 
-        Err(ApiError::new(
-            ErrorCode::CatalogServiceUnavailable,
-            "Official catalog search is not wired in this build.",
-        ))
-    }
-
-    /// Get track info by encrypted ID — intentionally unconnected this PR.
-    pub async fn get_track(&self, encrypted_id: &str) -> Result<OfficialTrack, ApiError> {
         self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
 
-        if self.is_quota_exceeded().await {
+        let limit = limit.clamp(1, 100).min(self.config.search_limit.max(1));
+        let key = OfficialGateway::search_cache_key(query, limit, offset);
+
+        if let Some(cached) = self.gateway.get_cached_search(&key).await {
+            return Ok(cached);
+        }
+
+        let (is_leader, slot) = self.gateway.begin_search_inflight(&key).await;
+        if !is_leader {
+            // Wait for the in-flight identical query instead of punching through.
+            let guard = slot.lock().await;
+            if let Some(resp) = guard.clone() {
+                return Ok(resp);
+            }
+            drop(guard);
+            // Leader failed without publishing — fall through only if still needed.
+            if let Some(cached) = self.gateway.get_cached_search(&key).await {
+                return Ok(cached);
+            }
             return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "API quota exceeded. Official requests have been stopped.",
+                ErrorCode::CatalogServiceUnavailable,
+                "Official search is busy; retry shortly",
             ));
         }
 
+        let result = self.execute_search(query, limit, offset).await;
+        match &result {
+            Ok(resp) => {
+                *slot.lock().await = Some(resp.clone());
+                self.gateway.put_search(key.clone(), resp.clone()).await;
+            }
+            Err(e) if e.code == ErrorCode::QuotaExceeded => {
+                // already tripped in execute_search
+            }
+            Err(_) => {}
+        }
+        self.gateway.end_search_inflight(&key).await;
+        result
+    }
+
+    async fn execute_search(
+        &self,
+        query: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<CatalogSearchResponse, ApiError> {
+        let cli = self.require_cli().await?;
+        self.gateway.throttle_cli().await;
+
+        match cli.search_songs(query, limit, offset).await {
+            Ok((tracks, total)) => {
+                let has_more = (offset as u64 + tracks.len() as u64) < total as u64;
+                Ok(CatalogSearchResponse {
+                    tracks,
+                    total,
+                    offset,
+                    has_more,
+                })
+            }
+            Err(e) => Err(self.map_cli_catalog_error(e).await),
+        }
+    }
+
+    /// Get track info by official ID (encrypted 32-hex or original numeric).
+    ///
+    /// Uses the gateway track cache filled by search. Does not call unofficial APIs.
+    pub async fn get_track(&self, official_id: &str) -> Result<OfficialTrack, ApiError> {
+        self.check_prerequisites().await?;
+        self.ensure_quota_allows().await?;
+
+        let id = official_id.trim();
+        if id.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::CatalogTrackNotFound,
+                "Track id is required",
+            ));
+        }
+
+        if let Some(track) = self.gateway.get_cached_track(id).await {
+            return Ok(track);
+        }
+
         Err(ApiError::new(
-            ErrorCode::CatalogServiceUnavailable,
-            format!(
-                "Official track lookup is not wired in this build. Track id length: {}",
-                encrypted_id.len()
-            ),
+            ErrorCode::CatalogTrackNotFound,
+            "Track not in official catalog cache — search first, then fetch by id",
         ))
     }
 
-    /// Get track info by original (numeric) ID — intentionally unconnected this PR.
+    /// Get track info by original (numeric) ID.
     pub async fn get_track_by_original_id(&self, original_id: i64) -> Result<OfficialTrack, ApiError> {
-        self.check_prerequisites().await?;
-
-        Err(ApiError::new(
-            ErrorCode::CatalogServiceUnavailable,
-            format!(
-                "Official track lookup is not wired in this build. Original id present: {}",
-                original_id != 0
-            ),
-        ))
+        self.get_track(&original_id.to_string()).await
     }
 
-    /// Check if a track is playable.
+    /// Cached playability only (None = unknown / not searched yet).
+    pub async fn cached_playability(
+        &self,
+        encrypted_id: &str,
+    ) -> Option<(bool, Option<String>)> {
+        if let Some(hit) = self.gateway.get_playability(encrypted_id).await {
+            return Some(hit);
+        }
+        self.gateway
+            .get_cached_track(encrypted_id)
+            .await
+            .map(|t| (t.playable, t.unavailable_reason))
+    }
+
+    /// Check if a track is playable (cache first).
     pub async fn is_track_playable(&self, encrypted_id: &str) -> Result<bool, ApiError> {
+        if let Some((playable, _)) = self.cached_playability(encrypted_id).await {
+            return Ok(playable);
+        }
         match self.get_track(encrypted_id).await {
             Ok(track) => Ok(track.playable),
-            Err(e) if e.code == ErrorCode::CatalogServiceUnavailable => Ok(false),
+            Err(e) if e.code == ErrorCode::CatalogTrackNotFound => Ok(false),
             Err(e) => Err(e),
         }
     }
 
+    /// Ensure a track is playable before enqueue / play. Returns TrackUnavailable if not.
+    pub async fn require_playable_track(
+        &self,
+        track: &OfficialTrack,
+    ) -> Result<(), ApiError> {
+        if let Some((playable, reason)) =
+            self.gateway.get_playability(&track.id.encrypted_id).await
+        {
+            if !playable {
+                return Err(ApiError::new(
+                    ErrorCode::PlaybackTrackUnavailable,
+                    reason.unwrap_or_else(|| "Track is not playable on the official catalog".into()),
+                ));
+            }
+            return Ok(());
+        }
+        if !track.playable {
+            return Err(ApiError::new(
+                ErrorCode::PlaybackTrackUnavailable,
+                track
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "Track is not playable on the official catalog".into()),
+            ));
+        }
+        Ok(())
+    }
+
     /// Set quota exceeded status.
     pub async fn set_quota_exceeded(&self, error_message: &str) {
-        let mut status = self.quota_status.write().await;
-        status.exceeded = true;
-        status.error_message = Some(error_message.to_string());
+        self.gateway.trip_quota(error_message).await;
     }
 
     /// Reset quota status.
     pub async fn reset_quota(&self) {
-        let mut status = self.quota_status.write().await;
-        *status = QuotaStatus::default();
-        info!("Quota status reset");
+        self.gateway.reset_quota().await;
+    }
+
+    async fn ensure_quota_allows(&self) -> Result<(), ApiError> {
+        if self.gateway.is_quota_exceeded().await {
+            let status = self.gateway.quota_status().await;
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                status.error_message.unwrap_or_else(|| {
+                    "Official API quota exceeded. Try later, or listen to imported local files."
+                        .into()
+                }),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn require_cli(&self) -> Result<NcmCli, ApiError> {
+        self.cli.read().await.clone().ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::CatalogServiceUnavailable,
+                "ncm-cli not available",
+            )
+        })
+    }
+
+    async fn map_cli_catalog_error(&self, err: aloud_types::PlaybackError) -> ApiError {
+        let msg = err.to_string();
+        if looks_like_quota_exceeded(&msg) {
+            self.gateway
+                .trip_quota(
+                    "Official API quota exceeded. Try later, or listen to imported local files.",
+                )
+                .await;
+            return ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Official API quota exceeded. Try later, or listen to imported local files.",
+            );
+        }
+        let lower = msg.to_lowercase();
+        if lower.contains("未登录") || lower.contains("not login") || lower.contains("not logged")
+        {
+            return ApiError::new(
+                ErrorCode::AuthNotLoggedIn,
+                "Please log in to search the official catalog",
+            );
+        }
+        ApiError::new(
+            ErrorCode::CatalogServiceUnavailable,
+            // PlaybackError Display already sanitized via CLI path messages.
+            msg,
+        )
     }
 
     async fn check_prerequisites(&self) -> Result<(), ApiError> {

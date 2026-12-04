@@ -91,6 +91,9 @@ pub struct OfficialTrack {
     /// Reason if not playable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// Official aliases / alternate titles when provided by catalog search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
 }
 
 /// Official player state (pushed via WebSocket).
