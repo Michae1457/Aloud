@@ -2,7 +2,14 @@
 //!
 //! HARD CONSTRAINT: Never return absolute file paths or sensitive data to the UI.
 //! File picker results are opaque tokens that the core service resolves.
+//!
+//! Playback / layer control for the Quiet Room shell goes through aloud-core's
+//! existing `/v1` HTTP surface (official-player + playback hand-off). These
+//! commands are a thin IPC bridge so the webview can discover the core URL and
+//! optionally invoke the same contracts without inventing unofficial APIs.
 
+use serde::Serialize;
+use serde_json::Value;
 use tauri::{command, AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tracing::{debug, info};
@@ -39,6 +46,48 @@ pub async fn get_core_url(state: State<'_, AppState>) -> Result<String, String> 
     }
 }
 
+/// GET /v1/playback/layer — active playback layer (official | file | none).
+#[command]
+pub async fn playback_layer(state: State<'_, AppState>) -> Result<Value, String> {
+    core_get(&state, "/v1/playback/layer").await
+}
+
+/// POST /v1/playback/hand-off/to-file — switch exclusive output to the file engine.
+/// Body must include `assetId` (local library asset). Never send streaming URLs.
+#[command]
+pub async fn handoff_to_file(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
+    core_post(&state, "/v1/playback/hand-off/to-file", body).await
+}
+
+/// POST /v1/playback/hand-off/to-official — switch exclusive output to official/mpv.
+#[command]
+pub async fn handoff_to_official(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
+    core_post(&state, "/v1/playback/hand-off/to-official", body).await
+}
+
+/// Official Quiet Room player controls — proxy Hayden's `/v1/official-player/*`.
+#[command]
+pub async fn official_player(
+    state: State<'_, AppState>,
+    action: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let path = match action.as_str() {
+        "state" => return core_get(&state, "/v1/official-player/state").await,
+        "queue" => return core_get(&state, "/v1/official-player/queue").await,
+        "play" => "/v1/official-player/play",
+        "pause" => "/v1/official-player/pause",
+        "resume" => "/v1/official-player/resume",
+        "stop" => "/v1/official-player/stop",
+        "seek" => "/v1/official-player/seek",
+        "volume" => "/v1/official-player/volume",
+        "queue_add" => "/v1/official-player/queue/add",
+        "queue_clear" => "/v1/official-player/queue/clear",
+        other => return Err(format!("Unknown official-player action: {other}")),
+    };
+    core_post(&state, path, body.unwrap_or(Value::Object(Default::default()))).await
+}
+
 /// Open native file picker for audio files.
 /// Returns opaque path tokens (not actual paths) that the core service can resolve.
 #[command]
@@ -46,16 +95,16 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
     let result = app
         .dialog()
         .file()
-        .add_filter("Audio Files", &["mp3", "flac", "wav", "m4a", "ogg", "opus", "aac"])
+        .add_filter(
+            "Audio Files",
+            &["mp3", "flac", "wav", "m4a", "ogg", "opus", "aac"],
+        )
         .set_title("Select Audio Files")
         .blocking_pick_files();
 
     match result {
         Some(paths) => {
-            let tokens: Vec<String> = paths
-                .iter()
-                .map(|p| p.to_string())
-                .collect();
+            let tokens: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
             debug!("Picked {} files", tokens.len());
             Ok(tokens)
         }
@@ -81,4 +130,46 @@ pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
         }
         None => Ok(None),
     }
+}
+
+async fn core_base(state: &State<'_, AppState>) -> Result<String, String> {
+    if let Some(addr) = *state.core_addr.read().await {
+        Ok(format!("http://{}", addr))
+    } else {
+        Err("Core service not running".to_string())
+    }
+}
+
+async fn core_get(state: &State<'_, AppState>, path: &str) -> Result<Value, String> {
+    let url = format!("{}{}", core_base(state).await?, path);
+    let response = reqwest::get(&url)
+        .await
+        .map_err(|e| format!("Core GET {path} failed: {e}"))?;
+    response
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Core GET {path} decode failed: {e}"))
+}
+
+async fn core_post(state: &State<'_, AppState>, path: &str, body: Value) -> Result<Value, String> {
+    let url = format!("{}{}", core_base(state).await?, path);
+    let client = reqwest::Client::new();
+    let response = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Core POST {path} failed: {e}"))?;
+    response
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Core POST {path} decode failed: {e}"))
+}
+
+/// Shape returned to the UI for core readiness checks (no secrets).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreInfo {
+    pub url: String,
+    pub api_base: String,
 }

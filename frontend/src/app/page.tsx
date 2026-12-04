@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useAppStore } from '@/store/app';
+import { ensureApiClient } from '@/api';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { PlaybackRouter } from '@/components/player/PlaybackRouter';
 import { QuietRoomView } from '@/features/quiet-room/QuietRoomView';
@@ -18,6 +19,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Warm the API client so Tauri can resolve aloud-core before first control.
+  useEffect(() => {
+    void ensureApiClient();
+  }, []);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg-base">

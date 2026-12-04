@@ -96,6 +96,10 @@ The near-black background stays constant; only accent tokens change.
 
 **For Tauri integration (Hayden):**
 - The UI is designed to run in a Tauri webview at desktop resolution (1440×900 baseline)
+- `src-tauri` loads this app (`devUrl` port 3000; production `frontend/out` via `output: "export"`). Next 16 `cacheComponents` / `partialPrefetching` stay off because they conflict with static export.
+- With `NEXT_PUBLIC_USE_MOCK=false`, Quiet Room controls hit Hayden `/v1/official-player/*`
+- Layer hand-off uses Hayden `/v1/playback/hand-off/*` (via `api.playback` or Tauri IPC) — never stack engines
+- Inside the shell, `ensureApiClient()` resolves aloud-core through `get_core_url`
 - Official playback commands go through the API, not HTMLAudio
 - The file engine bar is shown when `activeEngine === 'file'`
 
