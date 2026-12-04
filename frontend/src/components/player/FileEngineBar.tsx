@@ -12,10 +12,12 @@ export function FileEngineBar() {
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const closeParallelLives = useAppStore((s) => s.closeParallelLives);
   const openParallelLives = useAppStore((s) => s.openParallelLives);
+  const overlayView = useAppStore((s) => s.overlayView);
 
   const activeDeck = deckA.isPlaying ? 'A' : deckB.isPlaying ? 'B' : deckA.track ? 'A' : 'B';
   const activeTrack = activeDeck === 'A' ? deckA.track : deckB.track;
   const hasTransition = deckA.track && deckB.track;
+  const parallelOpen = overlayView === 'parallel-lives';
 
   const handleSaveAfterHours = () => {
     setCurrentView('after-hours');
@@ -24,7 +26,7 @@ export function FileEngineBar() {
 
   return (
     <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center px-4 gap-4">
-      <div className="flex items-center gap-3 flex-1">
+      <div className="flex items-center gap-3 flex-1 min-w-0">
         {activeTrack ? (
           <>
             <Cover
@@ -55,21 +57,23 @@ export function FileEngineBar() {
             </div>
           </>
         ) : (
-          <div className="text-text-muted text-sm">
+          <div className="text-text-secondary text-sm">
             在 After Hours 里加载文件到双盘
           </div>
         )}
       </div>
 
-      <div className="text-xs text-text-muted">
-        文件引擎 · 主输出
-      </div>
-
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-shrink-0">
         <Button
-          variant="ghost"
+          variant={parallelOpen ? 'primary' : 'ghost'}
           size="sm"
-          onClick={() => activeTrack && openParallelLives(activeTrack.id)}
+          onClick={() => {
+            if (parallelOpen) {
+              closeParallelLives();
+              return;
+            }
+            if (activeTrack) openParallelLives(activeTrack.id);
+          }}
           disabled={!activeTrack}
         >
           Parallel Lives
@@ -79,7 +83,7 @@ export function FileEngineBar() {
           size="sm"
           onClick={handleSaveAfterHours}
         >
-          保存 After Hours
+          保存这次练习
         </Button>
       </div>
     </div>

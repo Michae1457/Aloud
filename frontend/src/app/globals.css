@@ -158,7 +158,7 @@ html, body {
   gap: 8px;
   padding: 7px 8px;
   border-radius: 6px;
-  color: var(--text-secondary);
+  color: #c6c6cc;
   font-weight: 400;
   background: transparent;
   white-space: nowrap;
@@ -286,6 +286,10 @@ button:disabled {
 }
 
 /* Time Machine — compact empty days vs editorial recorded days */
+.tm-ledger {
+  max-width: 640px;
+}
+
 .tm-day-empty {
   min-height: 32px;
   height: 34px;
@@ -309,4 +313,79 @@ button:disabled {
   font-size: 11px;
   line-height: 1;
   color: var(--text-muted);
+}
+
+.tm-day-recorded {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 12px 0;
+}
+
+.tm-day-recorded-tracks {
+  flex: 1;
+  min-width: 0;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+}
+
+.tm-record-cover {
+  width: 48px;
+  height: 48px;
+}
+
+/* After Hours — unlit pads keep slot, glow, and number */
+.pad-slot {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  font-weight: 500;
+  font-size: 13px;
+  transition: transform 120ms, box-shadow 120ms, background-color 120ms;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.pad-slot.is-off {
+  background: linear-gradient(180deg, #1c1c20 0%, #141416 100%);
+  color: #9a9aa2;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.pad-slot.is-on {
+  color: #fff;
+  border: 1px solid transparent;
+}
+
+.pad-slot:active {
+  transform: scale(0.96);
+}
+
+/* Parallel Lives floating panel in After Hours */
+.pl-float {
+  position: absolute;
+  right: 16px;
+  bottom: calc(var(--player-bar-height) + 12px);
+  width: 300px;
+  max-height: 280px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.pl-float-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 14px;
 }

@@ -20,6 +20,10 @@ function Shell() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const parallelOpen = overlayView === 'parallel-lives';
+  const parallelAsSidebar = parallelOpen && currentView !== 'after-hours';
+  const parallelAsFloat = parallelOpen && currentView === 'after-hours';
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg-base">
       <Sidebar />
@@ -34,8 +38,10 @@ function Shell() {
             {overlayView === 'teach-structure' && <TeachStructureOverlay />}
           </div>
 
-          {overlayView === 'parallel-lives' && <ParallelLivesPanel />}
+          {parallelAsSidebar && <ParallelLivesPanel />}
         </main>
+
+        {parallelAsFloat && <ParallelLivesPanel />}
 
         <PlaybackRouter />
       </div>

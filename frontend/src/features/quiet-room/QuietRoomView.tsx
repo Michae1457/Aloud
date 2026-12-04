@@ -120,19 +120,15 @@ export function QuietRoomView() {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      <header className="flex-shrink-0 p-6 pb-4">
-        <h1 className="text-2xl font-semibold text-text-primary mb-1">Quiet Room</h1>
-        <p className="text-sm text-text-secondary">
-          干净播放壳 · 当前是网易云流媒体，播放不会跳出官方 App
-        </p>
+      <header className="flex-shrink-0 px-6 pt-6 pb-4 flex items-start justify-between gap-6">
+        <h1 className="text-2xl font-semibold text-text-primary">Quiet Room</h1>
+        <div className="flex-1 max-w-md">
+          <SearchBar onSearch={handleSearch} />
+          {searchHint && (
+            <p className="text-sm text-text-muted mt-2">{searchHint}</p>
+          )}
+        </div>
       </header>
-
-      <div className="flex-shrink-0 px-6 pb-4">
-        <SearchBar onSearch={handleSearch} className="max-w-md" />
-        {searchHint && (
-          <p className="text-sm text-text-muted mt-2 max-w-xl">{searchHint}</p>
-        )}
-      </div>
 
       <div className="flex-1 overflow-auto px-6 pb-6">
         {searchQuery && searchResults ? (
@@ -145,7 +141,7 @@ export function QuietRoomView() {
             onLoadToDeckA={(t) => handleLoadToDeckA(t)}
           />
         ) : (
-          <div className="flex gap-8">
+          <div className="space-y-10">
             <NowPlaying
               key={currentTrack?.id ?? 'empty'}
               track={currentTrack}
@@ -206,8 +202,11 @@ function NowPlaying({
 
   if (!track) {
     return (
-      <div className="w-80">
-        <div className="aspect-square bg-bg-surface rounded-lg flex items-center justify-center">
+      <div className="w-[352px] flex-shrink-0">
+        <div
+          className="rounded-lg bg-bg-surface flex items-center justify-center"
+          style={{ width: 352, height: 352 }}
+        >
           <span className="text-text-muted">选择一首歌开始播放</span>
         </div>
       </div>
@@ -222,88 +221,100 @@ function NowPlaying({
     !localFileRejected;
 
   return (
-    <div className="w-80 flex-shrink-0">
-      <div className="aspect-square rounded-lg overflow-hidden mb-4 relative">
-        <Cover src={track.coverUrl} alt={track.title} size="xl" className="w-full h-full" />
-        <div className="absolute bottom-2 left-2">
-          <div className="text-xs text-white bg-black/60 px-2 py-1 rounded">
-            {track.title}
-          </div>
+    <div className="flex gap-8 flex-shrink-0 items-start">
+      <div className="w-[352px] flex-shrink-0">
+        <div
+          className="rounded-lg overflow-hidden relative mb-3"
+          style={{ width: 352, height: 352 }}
+        >
+          <Cover
+            src={track.coverUrl}
+            alt={track.title}
+            size="xl"
+            className="w-full h-full !w-full !h-full"
+          />
+        </div>
+        <div className="text-sm text-text-secondary">
+          <span className="text-text-primary">{track.title}</span>
+          <span className="mx-1.5 text-text-muted">·</span>
+          <span>{track.artist}</span>
         </div>
       </div>
 
-      <div className="mb-4">
-        <h2 className="text-3xl font-semibold text-text-primary mb-1">{track.title}</h2>
-        <div className="flex items-center gap-2 text-text-secondary">
+      <div className="pt-2 min-w-0 max-w-md">
+        <h2
+          className="font-semibold text-text-primary mb-2 leading-tight"
+          style={{ fontSize: 40 }}
+        >
+          {track.title}
+        </h2>
+        <div className="text-text-secondary mb-5">
           <span>{track.artist}</span>
           {track.album && (
             <>
-              <span>·</span>
+              <span className="mx-1.5">·</span>
               <span>{track.album}</span>
             </>
           )}
         </div>
-      </div>
 
-      <div className="flex flex-wrap gap-2 mb-4">
-        <SourceBadge source={track.source} hasFile={fileConfirmed} />
-      </div>
-
-      {showFileMatchPrompt && (
-        <div className="mb-4 p-3 rounded-lg bg-bg-surface">
-          <p className="text-sm text-text-secondary mb-3">
-            这首可能对应你的这个文件，是这一首吗？
-          </p>
-          <div className="flex gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={async () => {
-                if (pendingMatchId) {
-                  try {
-                    await getApiClient().library.confirmMatch(pendingMatchId, true);
-                  } catch {
-                    // still allow local confirm for UI
-                  }
-                }
-                setLocalFileConfirmed(true);
-              }}
-            >
-              就是这一首
+        <div className="flex flex-wrap items-center gap-2 mb-5">
+          <SourceBadge source={track.source} hasFile={fileConfirmed} />
+          <Button variant="secondary" size="sm" onClick={onOpenParallelLives}>
+            Parallel Lives
+          </Button>
+          {fileConfirmed ? (
+            <Button variant="primary" size="sm" onClick={onLoadToDeckA}>
+              放到 A 盘练
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={async () => {
-                if (pendingMatchId) {
-                  try {
-                    await getApiClient().library.confirmMatch(pendingMatchId, false);
-                  } catch {
-                    // ignore
-                  }
-                }
-                setLocalFileRejected(true);
-              }}
-            >
-              不是
+          ) : (
+            <Button variant="primary" size="sm" onClick={onOpenTeach}>
+              听结构
             </Button>
-          </div>
+          )}
         </div>
-      )}
 
-      <div className="flex gap-2">
-        {fileConfirmed ? (
-          <Button variant="primary" size="sm" onClick={onLoadToDeckA}>
-            放到 A 盘练
-          </Button>
-        ) : (
-          <Button variant="primary" size="sm" onClick={onOpenTeach}>
-            听结构
-          </Button>
+        {showFileMatchPrompt && (
+          <div className="mb-4 p-3 rounded-lg bg-bg-surface">
+            <p className="text-sm text-text-secondary mb-3">
+              这首可能对应你的这个文件，是这一首吗？
+            </p>
+            <div className="flex gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  if (pendingMatchId) {
+                    try {
+                      await getApiClient().library.confirmMatch(pendingMatchId, true);
+                    } catch {
+                      // still allow local confirm for UI
+                    }
+                  }
+                  setLocalFileConfirmed(true);
+                }}
+              >
+                就是这一首
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={async () => {
+                  if (pendingMatchId) {
+                    try {
+                      await getApiClient().library.confirmMatch(pendingMatchId, false);
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  setLocalFileRejected(true);
+                }}
+              >
+                不是
+              </Button>
+            </div>
+          </div>
         )}
-        <Button variant="secondary" size="sm" onClick={onOpenParallelLives}>
-          Parallel Lives
-        </Button>
       </div>
     </div>
   );
@@ -319,7 +330,7 @@ function Queue({
   onPlay: (track: Track) => void;
 }) {
   return (
-    <div className="flex-1 min-w-0">
+    <div className="min-w-0 max-w-3xl">
       <h3 className="text-sm font-medium text-text-secondary mb-3">接下来</h3>
       {items.length === 0 ? (
         <div className="text-sm">

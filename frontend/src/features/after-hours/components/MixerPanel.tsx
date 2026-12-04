@@ -43,7 +43,7 @@ export function MixerPanel({
 }: MixerPanelProps) {
   return (
     <div className={clsx('flex flex-col items-center gap-4 py-4', className)}>
-      <div className="text-xs text-text-muted">混音台</div>
+      <div className="text-xs text-text-secondary">混音台</div>
 
       <div className="flex gap-8">
         <ChannelStrip
@@ -61,48 +61,44 @@ export function MixerPanel({
         />
       </div>
 
-      <div className="flex flex-col items-center gap-2 mt-2">
+      <div className="flex flex-col items-center gap-2 mt-2 w-full px-2">
         <div className="flex gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-xs"
-          >
+          <Button variant="ghost" size="sm" className="text-xs text-text-secondary">
             Sync
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-xs"
-          >
+          <Button variant="ghost" size="sm" className="text-xs text-text-secondary">
             Sync 关
           </Button>
         </div>
 
-        <div className="text-xs text-text-muted mt-2">耳机预听 Cue Mix</div>
-        <Fader
-          value={cueMix}
-          min={0}
-          max={1}
-          onChange={onCueMixChange}
-          orientation="horizontal"
-          height={80}
-          width={24}
-        />
-        <div className="flex justify-between w-20 text-xs text-text-muted">
-          <span>主/预</span>
+        <div className="w-full mt-2">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="text-xs text-text-secondary">Cue Mix</span>
+            <span className="text-xs text-text-secondary">左主输出 · 右预听</span>
+          </div>
+          <Fader
+            value={cueMix}
+            min={0}
+            max={1}
+            onChange={onCueMixChange}
+            orientation="horizontal"
+            height={80}
+            width={24}
+          />
         </div>
 
-        <div className="text-xs text-text-muted mt-4">交叉推子</div>
-        <Fader
-          value={crossfader}
-          min={0}
-          max={1}
-          onChange={onCrossfaderChange}
-          orientation="horizontal"
-          height={120}
-          width={24}
-        />
+        <div className="w-full mt-3">
+          <div className="text-xs text-text-secondary mb-1">交叉推子</div>
+          <Fader
+            value={crossfader}
+            min={0}
+            max={1}
+            onChange={onCrossfaderChange}
+            orientation="horizontal"
+            height={120}
+            width={24}
+          />
+        </div>
       </div>
     </div>
   );
@@ -125,10 +121,7 @@ interface ChannelStripProps {
 function ChannelStrip({ label, deck, onChange, color }: ChannelStripProps) {
   return (
     <div className="flex flex-col items-center gap-3">
-      <div
-        className="text-sm font-medium"
-        style={{ color }}
-      >
+      <div className="text-sm font-medium" style={{ color }}>
         {label}
       </div>
 
@@ -178,12 +171,13 @@ function ChannelStrip({ label, deck, onChange, color }: ChannelStripProps) {
       />
 
       <button
+        type="button"
         onClick={() => onChange('cue', !deck.cue)}
         className={clsx(
           'px-2 py-1 rounded text-xs transition-colors',
           deck.cue
-            ? 'bg-accent text-bg-base'
-            : 'bg-bg-surface text-text-muted hover:bg-bg-hover'
+            ? 'bg-accent text-accent-fg'
+            : 'bg-bg-surface text-text-secondary hover:bg-bg-hover'
         )}
       >
         Cue

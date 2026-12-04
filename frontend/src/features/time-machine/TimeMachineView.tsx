@@ -228,7 +228,7 @@ export function TimeMachineView() {
       <header className="flex-shrink-0 p-6 pb-4">
         <h1 className="text-2xl font-semibold text-text-primary mb-1">Time Machine</h1>
         <p className="text-sm text-text-secondary">
-          从今天往回翻。没有记录的日期留空，不补造数据。
+          从今天往回翻，没有记录的日子就留空。
         </p>
       </header>
 
@@ -290,7 +290,7 @@ export function TimeMachineView() {
                 <div className="animate-spin w-6 h-6 border-2 border-accent border-t-transparent rounded-full" />
               </div>
             ) : (
-              <div className="space-y-8">
+              <div className="tm-ledger space-y-8">
                 {groupedByMonth.map(({ key, year, month, days }) => (
                   <MonthSection
                     key={key}
@@ -378,24 +378,24 @@ function DayRow({
 
   if (!hasRecords) {
     return (
-      <div className="tm-day-empty flex items-center gap-3 border-b border-border-subtle">
-        <div className="flex items-baseline gap-2 min-w-[96px]">
+      <div className="tm-day-empty flex items-center gap-3">
+        <div className="flex items-baseline gap-2 min-w-[120px]">
           <span className="tm-day-empty-dt tabular-nums">{day.day}</span>
           <span className="tm-day-empty-wk text-text-muted">
             {WEEKDAYS[day.dayOfWeek]}
             {isToday ? ' · 今天' : ''}
           </span>
         </div>
-        <span className="tm-day-empty-hint">
-          {isToday ? '还没有这一天的记录' : '没有记录'}
-        </span>
+        {isToday && (
+          <span className="tm-day-empty-hint">还没有这一天的记录。</span>
+        )}
       </div>
     );
   }
 
   return (
     <div
-      className="flex items-start gap-6 py-3 rounded-lg transition-colors cursor-pointer hover:bg-bg-hover"
+      className="tm-day-recorded transition-colors cursor-pointer hover:bg-bg-hover/40"
       onClick={onClick}
     >
       <div className="w-16 flex-shrink-0">
@@ -408,7 +408,7 @@ function DayRow({
         </div>
       </div>
 
-      <div className="flex-1">
+      <div className="tm-day-recorded-tracks">
         <div className="space-y-2">
           {day.records.slice(0, 3).map((record) => (
             <RecordRow key={record.id} record={record} />
@@ -425,13 +425,22 @@ function DayRow({
 function RecordRow({ record }: { record: ListeningRecord }) {
   return (
     <div className="flex items-center gap-3">
-      <Cover src={record.track.coverUrl} alt={record.track.title} size="sm" />
+      <Cover
+        src={record.track.coverUrl}
+        alt={record.track.title}
+        size="sm"
+        className="tm-record-cover !w-12 !h-12"
+      />
       <div className="flex-1 min-w-0">
-        <span className="text-text-primary">{record.track.title}</span>
-        <span className="text-text-secondary ml-2">{record.track.artist}</span>
-        {record.playCount > 1 && (
-          <span className="text-text-muted text-sm ml-2">· 当天最常听</span>
-        )}
+        <div className="text-sm font-medium text-text-primary truncate" style={{ fontWeight: 560 }}>
+          {record.track.title}
+        </div>
+        <div className="text-xs text-text-secondary truncate">
+          {record.track.artist}
+          {record.playCount > 1 && (
+            <span className="text-text-muted"> · 当天最常听</span>
+          )}
+        </div>
       </div>
       <RecordSourceBadge source={record.source} />
     </div>

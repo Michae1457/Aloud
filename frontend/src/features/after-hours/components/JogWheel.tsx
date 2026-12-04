@@ -8,6 +8,8 @@ interface JogWheelProps {
   position: number;
   duration: number;
   isPlaying: boolean;
+  coverUrl?: string;
+  coverTitle?: string;
   onScratch: (delta: number) => void;
   onNudge: (direction: 'forward' | 'backward') => void;
   className?: string;
@@ -18,6 +20,8 @@ export function JogWheel({
   position,
   duration,
   isPlaying,
+  coverUrl,
+  coverTitle,
   onScratch,
   className,
 }: JogWheelProps) {
@@ -38,7 +42,7 @@ export function JogWheel({
       platter.style.transform = `rotate(${degrees}deg)`;
     }
     if (needle) {
-      needle.style.transform = `translate(-50%, -100%) rotate(${degrees}deg)`;
+      needle.style.transform = `translate(-50%, -50%) rotate(${degrees}deg) translateY(calc(-50% + 10px))`;
     }
   }, [deck]);
 
@@ -142,9 +146,28 @@ export function JogWheel({
         }}
       />
 
-      <div className="absolute inset-0 flex items-center justify-center">
+      <div className="absolute inset-[22%] rounded-md overflow-hidden bg-bg-surface border border-white/5">
+        {coverUrl ? (
+          // Local/blob covers in the desktop shell.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={coverUrl}
+            alt={coverTitle || ''}
+            className="w-full h-full object-cover"
+            draggable={false}
+          />
+        ) : (
+          <div className="w-full h-full grid grid-cols-2 gap-px opacity-40 p-1">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="rounded-sm bg-bg-hover" />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
         <div
-          className="w-3 h-3 rounded-full"
+          className="w-2.5 h-2.5 rounded-full"
           style={{
             backgroundColor: deckColor,
             boxShadow: `0 0 8px ${deckColor}`,
@@ -154,16 +177,14 @@ export function JogWheel({
 
       <div
         ref={needleRef}
-        className="absolute top-1/2 left-1/2 w-px h-1/3 origin-bottom"
+        className="absolute top-1/2 left-1/2 w-1.5 h-1.5 rounded-full pointer-events-none"
         style={{
-          backgroundColor: deckColor,
+          backgroundColor: 'var(--accent-primary)',
+          boxShadow: '0 0 4px rgba(230,217,196,0.5)',
           transition: isDragging ? 'none' : 'transform 0.1s linear',
+          transform: 'translate(-50%, -50%) translateY(calc(-50% + 10px))',
         }}
       />
-
-      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 text-xs text-text-muted">
-        速度
-      </div>
     </div>
   );
 }

@@ -14,14 +14,14 @@ import type { TrackVersion } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 
-const PANEL_DESCRIPTION =
-  '在正在听的这首里切换版本，不另开一层，也不打断收听。';
+const PANEL_DESCRIPTION = '在这首歌里换版本，收听不中断。';
 const EMPTY_VERSIONS = '暂无其他版本。';
 
 export function ParallelLivesPanel() {
   const parallelLivesTrackId = useAppStore((s) => s.parallelLivesTrackId);
   const closeParallelLives = useAppStore((s) => s.closeParallelLives);
   const activeEngine = useAppStore((s) => s.activeEngine);
+  const currentView = useAppStore((s) => s.currentView);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
@@ -34,6 +34,8 @@ export function ParallelLivesPanel() {
   const [hint, setHint] = useState<string | null>(null);
   const [confirmingPreview, setConfirmingPreview] = useState<TrackVersion | null>(null);
   const [loadToDeckVersion, setLoadToDeckVersion] = useState<TrackVersion | null>(null);
+
+  const floating = currentView === 'after-hours';
 
   useEffect(() => {
     if (!parallelLivesTrackId) return;
@@ -182,10 +184,16 @@ export function ParallelLivesPanel() {
   if (!parallelLivesTrackId) return null;
 
   const showConfirmFooter = Boolean(confirmingPreview || loadToDeckVersion);
+  const empty = !loading && versions.length === 0;
 
-  return (
-    <div className="w-80 h-full bg-bg-elevated border-l border-border-subtle flex flex-col">
-      <header className="p-4 border-b border-border-subtle flex items-center justify-between">
+  const body = (
+    <>
+      <header
+        className={clsx(
+          'flex items-center justify-between gap-3',
+          floating ? 'px-3.5 pt-3.5 pb-2' : 'p-4 border-b border-border-subtle'
+        )}
+      >
         <h2 className="font-medium text-text-primary">Parallel Lives</h2>
         <button
           type="button"
@@ -196,18 +204,32 @@ export function ParallelLivesPanel() {
         </button>
       </header>
 
-      <div className="p-4 border-b border-border-subtle">
+      <div className={clsx(floating ? 'px-3.5 pb-2' : 'p-4 border-b border-border-subtle')}>
         <p className="text-sm text-text-secondary">{PANEL_DESCRIPTION}</p>
         {hint && <p className="text-xs text-text-muted mt-2">{hint}</p>}
       </div>
 
-      <div className="flex-1 overflow-auto p-4">
+      <div
+        className={clsx(
+          'overflow-auto',
+          floating ? 'flex-1 min-h-0 px-3.5 pb-3' : 'flex-1 p-4',
+          empty && floating && 'pl-float-empty !px-6'
+        )}
+      >
         {loading ? (
           <div className="flex items-center justify-center py-8">
             <div className="animate-spin w-5 h-5 border-2 border-accent border-t-transparent rounded-full" />
           </div>
-        ) : versions.length === 0 ? (
-          <div className="py-2 text-text-muted text-sm">{EMPTY_VERSIONS}</div>
+        ) : empty ? (
+          <div
+            className={clsx(
+              floating
+                ? ''
+                : 'h-full min-h-[200px] flex items-center justify-center text-text-tertiary text-sm'
+            )}
+          >
+            {EMPTY_VERSIONS}
+          </div>
         ) : (
           <div className="space-y-4">
             {versions.map((version) => (
@@ -223,7 +245,7 @@ export function ParallelLivesPanel() {
       </div>
 
       {activeEngine === 'official' && !showConfirmFooter && (
-        <div className="p-4 border-t border-border-subtle">
+        <div className={clsx(floating ? 'px-3.5 pb-3' : 'p-4 border-t border-border-subtle')}>
           <Button
             variant="ghost"
             size="sm"
@@ -236,7 +258,12 @@ export function ParallelLivesPanel() {
       )}
 
       {confirmingPreview && (
-        <div className="p-4 border-t border-border-subtle space-y-3">
+        <div
+          className={clsx(
+            'space-y-3',
+            floating ? 'px-3.5 pb-3 border-t border-border-subtle pt-3' : 'p-4 border-t border-border-subtle'
+          )}
+        >
           <p className="text-sm text-text-secondary">
             试听这个版本会先离开双盘，回到干净播放；A、B 盘会保留。
           </p>
@@ -252,7 +279,12 @@ export function ParallelLivesPanel() {
       )}
 
       {loadToDeckVersion && (
-        <div className="p-4 border-t border-border-subtle space-y-3">
+        <div
+          className={clsx(
+            'space-y-3',
+            floating ? 'px-3.5 pb-3 border-t border-border-subtle pt-3' : 'p-4 border-t border-border-subtle'
+          )}
+        >
           <p className="text-sm text-text-secondary">
             放到哪一路？默认不覆盖正在练的那一路。
           </p>
@@ -279,6 +311,16 @@ export function ParallelLivesPanel() {
           </div>
         </div>
       )}
+    </>
+  );
+
+  if (floating) {
+    return <div className="pl-float">{body}</div>;
+  }
+
+  return (
+    <div className="w-[380px] h-full bg-bg-elevated border-l border-border-subtle flex flex-col flex-shrink-0">
+      {body}
     </div>
   );
 }
