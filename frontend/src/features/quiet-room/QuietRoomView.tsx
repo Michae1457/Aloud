@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import {
   getApiClient,
   ApiRequestError,
@@ -130,30 +130,33 @@ export function QuietRoomView() {
         </div>
       </header>
 
-      <div className="flex-1 overflow-auto px-6 pb-6">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {searchQuery && searchResults ? (
-          <SearchResults
-            results={searchResults}
-            isSearching={isSearching}
-            onPlay={handlePlayTrack}
-            onAddToQueue={handleAddToQueue}
-            openTeachStructure={openTeachStructure}
-            onLoadToDeckA={(t) => handleLoadToDeckA(t)}
-          />
+          <div className="px-6 pb-6">
+            <SearchResults
+              results={searchResults}
+              isSearching={isSearching}
+              onPlay={handlePlayTrack}
+              onAddToQueue={handleAddToQueue}
+              openTeachStructure={openTeachStructure}
+              onLoadToDeckA={(t) => handleLoadToDeckA(t)}
+            />
+          </div>
         ) : (
-          <div className="space-y-10">
+          <div className="flex min-h-full items-center px-6 py-8">
             <NowPlaying
               key={currentTrack?.id ?? 'empty'}
               track={currentTrack}
               onOpenParallelLives={() => currentTrack && openParallelLives(currentTrack.id)}
               onOpenTeach={() => currentTrack && openTeachStructure(currentTrack)}
               onLoadToDeckA={() => handleLoadToDeckA(currentTrack)}
-            />
-            <Queue
-              items={queue}
-              currentTrackId={currentTrack?.id}
-              onPlay={handlePlayTrack}
-            />
+            >
+              <Queue
+                items={queue}
+                currentTrackId={currentTrack?.id}
+                onPlay={handlePlayTrack}
+              />
+            </NowPlaying>
           </div>
         )}
       </div>
@@ -166,11 +169,13 @@ function NowPlaying({
   onOpenParallelLives,
   onOpenTeach,
   onLoadToDeckA,
+  children,
 }: {
   track: Track | null;
   onOpenParallelLives: () => void;
   onOpenTeach: () => void;
   onLoadToDeckA: () => void;
+  children?: ReactNode;
 }) {
   const [localFileConfirmed, setLocalFileConfirmed] = useState(false);
   const [localFileRejected, setLocalFileRejected] = useState(false);
@@ -200,120 +205,117 @@ function NowPlaying({
     };
   }, [track]);
 
-  if (!track) {
-    return (
-      <div className="w-[352px] flex-shrink-0">
-        <div
-          className="rounded-lg bg-bg-surface flex items-center justify-center"
-          style={{ width: 352, height: 352 }}
-        >
-          <span className="text-text-muted">选择一首歌开始播放</span>
-        </div>
-      </div>
-    );
-  }
-
-  const fileConfirmed = track.fileConfirmed || localFileConfirmed;
+  const fileConfirmed = track ? track.fileConfirmed || localFileConfirmed : false;
   const showFileMatchPrompt =
+    !!track &&
     (track.hasFile || pendingMatchId) &&
     !track.fileConfirmed &&
     !localFileConfirmed &&
     !localFileRejected;
 
   return (
-    <div className="flex gap-8 flex-shrink-0 items-start">
+    <div className="flex w-full min-w-0 items-end gap-[40px]">
       <div className="w-[352px] flex-shrink-0">
         <div
-          className="rounded-lg overflow-hidden relative mb-3"
+          className="overflow-hidden rounded-lg bg-bg-surface"
           style={{ width: 352, height: 352 }}
         >
-          <Cover
-            src={track.coverUrl}
-            alt={track.title}
-            size="xl"
-            className="w-full h-full !w-full !h-full"
-          />
-        </div>
-        <div className="text-sm text-text-secondary">
-          <span className="text-text-primary">{track.title}</span>
-          <span className="mx-1.5 text-text-muted">·</span>
-          <span>{track.artist}</span>
+          {track ? (
+            <Cover
+              src={track.coverUrl}
+              alt={track.title}
+              size="xl"
+              className="h-full w-full !h-full !w-full"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center">
+              <span className="text-text-muted">选择一首歌开始播放</span>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="pt-2 min-w-0 max-w-md">
-        <h2
-          className="font-semibold text-text-primary mb-2 leading-tight"
-          style={{ fontSize: 40 }}
-        >
-          {track.title}
-        </h2>
-        <div className="text-text-secondary mb-5">
-          <span>{track.artist}</span>
-          {track.album && (
-            <>
-              <span className="mx-1.5">·</span>
-              <span>{track.album}</span>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 mb-5">
-          <SourceBadge source={track.source} hasFile={fileConfirmed} />
-          <Button variant="secondary" size="sm" onClick={onOpenParallelLives}>
-            Parallel Lives
-          </Button>
-          {fileConfirmed ? (
-            <Button variant="primary" size="sm" onClick={onLoadToDeckA}>
-              放到 A 盘练
-            </Button>
-          ) : (
-            <Button variant="primary" size="sm" onClick={onOpenTeach}>
-              听结构
-            </Button>
-          )}
-        </div>
-
-        {showFileMatchPrompt && (
-          <div className="mb-4 p-3 rounded-lg bg-bg-surface">
-            <p className="text-sm text-text-secondary mb-3">
-              这首可能对应你的这个文件，是这一首吗？
-            </p>
-            <div className="flex gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={async () => {
-                  if (pendingMatchId) {
-                    try {
-                      await getApiClient().library.confirmMatch(pendingMatchId, true);
-                    } catch {
-                      // still allow local confirm for UI
-                    }
-                  }
-                  setLocalFileConfirmed(true);
-                }}
-              >
-                就是这一首
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={async () => {
-                  if (pendingMatchId) {
-                    try {
-                      await getApiClient().library.confirmMatch(pendingMatchId, false);
-                    } catch {
-                      // ignore
-                    }
-                  }
-                  setLocalFileRejected(true);
-                }}
-              >
-                不是
-              </Button>
+      <div className="min-w-0 flex-1">
+        {track && (
+          <div>
+            <h2
+              className="mb-2 font-semibold leading-tight text-text-primary"
+              style={{ fontSize: 40 }}
+            >
+              {track.title}
+            </h2>
+            <div className="mb-5 text-text-secondary">
+              <span>{track.artist}</span>
+              {track.album && (
+                <>
+                  <span className="mx-1.5">·</span>
+                  <span>{track.album}</span>
+                </>
+              )}
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <SourceBadge source={track.source} hasFile={fileConfirmed} />
+              <Button variant="secondary" size="sm" onClick={onOpenParallelLives}>
+                Parallel Lives
+              </Button>
+              {fileConfirmed ? (
+                <Button variant="primary" size="sm" onClick={onLoadToDeckA}>
+                  放到 A 盘练
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" onClick={onOpenTeach}>
+                  听结构
+                </Button>
+              )}
+            </div>
+
+            {showFileMatchPrompt && (
+              <div className="mt-4 rounded-lg bg-bg-surface p-3">
+                <p className="mb-3 text-sm text-text-secondary">
+                  这首可能对应你的这个文件，是这一首吗？
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={async () => {
+                      if (pendingMatchId) {
+                        try {
+                          await getApiClient().library.confirmMatch(pendingMatchId, true);
+                        } catch {
+                          // still allow local confirm for UI
+                        }
+                      }
+                      setLocalFileConfirmed(true);
+                    }}
+                  >
+                    就是这一首
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      if (pendingMatchId) {
+                        try {
+                          await getApiClient().library.confirmMatch(pendingMatchId, false);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      setLocalFileRejected(true);
+                    }}
+                  >
+                    不是
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
+        )}
+
+        {children && (
+          <div className={track ? 'mt-8' : undefined}>{children}</div>
         )}
       </div>
     </div>
@@ -330,7 +332,7 @@ function Queue({
   onPlay: (track: Track) => void;
 }) {
   return (
-    <div className="min-w-0 max-w-3xl">
+    <div className="min-w-0">
       <h3 className="text-sm font-medium text-text-secondary mb-3">接下来</h3>
       {items.length === 0 ? (
         <div className="text-sm">
