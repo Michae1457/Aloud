@@ -78,6 +78,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aloud-file-engine"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures 0.3.29",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "symphonia",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "aloud-library"
 version = "0.1.0"
 dependencies = [

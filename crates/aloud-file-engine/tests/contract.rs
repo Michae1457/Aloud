@@ -1,0 +1,796 @@
+//! Contract tests for the file dual-deck engine.
+
+use aloud_file_engine::{
+    serve_on, set_devices, write_wav_mono, AssetRecord, ControlOp, CreateSession, DeckId,
+    DeviceProfile, EngineOptions, FileEngine, HandoffFile, HandoffOfficial, PARTNER_NEEDS_FILE,
+    SAMPLE_RATE, SPLIT_NOTE, STREAM_NOT_ALLOWED,
+};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn click(path: &Path, bpm: f32) {
+    let sr = SAMPLE_RATE;
+    let n = sr as usize * 4;
+    let mut samples = vec![0.0f32; n];
+    let interval = sr as f64 * 60.0 / bpm as f64;
+    let mut at = 0.0f64;
+    while at < n as f64 {
+        let start = at as usize;
+        for k in 0..140 {
+            if start + k < n {
+                let env = 1.0 - k as f32 / 140.0;
+                let t = k as f32 / sr as f32;
+                samples[start + k] += env * (2.0 * std::f32::consts::PI * 1_000.0 * t).sin();
+            }
+        }
+        at += interval;
+    }
+    write_wav_mono(path, sr, &samples).unwrap();
+}
+
+fn asset(id: &str, path: &Path) -> AssetRecord {
+    AssetRecord {
+        file_id: id.to_string(),
+        path: Some(path.display().to_string()),
+        title: id.to_string(),
+        artist: "Local".into(),
+        source_kind: "file".into(),
+        is_placeholder: false,
+        engine_usable: true,
+        container: "wav".into(),
+        bpm: Some(120.0),
+        musical_key: Some("8A".into()),
+        recording_id: None,
+    }
+}
+
+async fn open(dir: &Path) -> Arc<FileEngine> {
+    FileEngine::open(&dir.join("engine.sqlite"), EngineOptions::default())
+        .await
+        .unwrap()
+}
+
+async fn load_two(dir: &Path) -> (Arc<FileEngine>, String, String) {
+    let engine = open(dir).await;
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    click(&a, 120.0);
+    click(&b, 120.0);
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    engine.register_asset(asset("file-b", &b)).await.unwrap();
+    (engine, "file-a".into(), "file-b".into())
+}
+
+#[tokio::test]
+async fn stream_is_rejected_and_does_not_start_the_engine() {
+    let dir = TempDir::new().unwrap();
+    let engine = open(dir.path()).await;
+    for token in [
+        "https://music.163.com/song/media",
+        "stream:abc",
+        "netease:12345",
+        "official:9",
+    ] {
+        let err = engine
+            .handoff_to_file(HandoffFile {
+                file_id: Some(token.into()),
+                ..HandoffFile::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, STREAM_NOT_ALLOWED, "{token}");
+    }
+    let err = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some("file-a".into()),
+            url: Some("http://example.test/audio".into()),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, STREAM_NOT_ALLOWED);
+    engine
+        .register_asset(AssetRecord {
+            file_id: "stream-neighbor".into(),
+            path: None,
+            title: "Stream only".into(),
+            artist: "NetEase".into(),
+            source_kind: "stream".into(),
+            is_placeholder: false,
+            engine_usable: false,
+            container: "stream".into(),
+            bpm: Some(120.0),
+            musical_key: Some("8A".into()),
+            recording_id: None,
+        })
+        .await
+        .unwrap();
+    let err = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some("stream-neighbor".into()),
+            deck: Some(DeckId::A),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, STREAM_NOT_ALLOWED);
+    let state = engine.state().await;
+    assert_eq!(state.layer, "idle");
+    assert!(!state.engine_running);
+    assert!(!state.audio_device_open);
+    assert!(!state.file_sounding);
+    assert!(engine.exclusivity_ok().await);
+    let idle = engine
+        .create_session(CreateSession {
+            stream_only: true,
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(!idle.started);
+    assert!(!idle.engine_running);
+    assert_eq!(idle.workbench, "stream_only");
+}
+
+#[tokio::test]
+async fn one_file_is_single_deck_and_two_files_open_the_mixer() {
+    let dir = TempDir::new().unwrap();
+    let (engine, a, b) = load_two(dir.path()).await;
+    let empty = engine
+        .create_session(CreateSession {
+            empty_library: true,
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(!empty.started);
+    assert_eq!(empty.workbench, "empty");
+    assert!(!empty.audio_device_open);
+
+    let one = engine
+        .create_session(CreateSession {
+            file_ids: vec![a.clone()],
+            primary_deck: DeckId::A,
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(one.engine_running);
+    assert!(!one.dual_deck);
+    assert!(!one.mixer_active);
+    assert!(!one.dual_waveform);
+    assert!(!one.teach_enabled);
+    assert_eq!(one.decks.a.file_id.as_deref(), Some(a.as_str()));
+    assert!(one.decks.b.file_id.is_none());
+    assert!(one.decks.a.waveform.peaks.iter().all(|v| v.is_finite()));
+    assert!(!one.decks.a.waveform.beat_grid.is_empty());
+    let err = engine
+        .control(ControlOp::Crossfader { value: 0.2 })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ENGINE_CONFLICT");
+    let err = engine
+        .teach_step(one.session_id.as_deref().unwrap(), 1)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ENGINE_CONFLICT");
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    assert!(engine.state().await.file_sounding);
+    assert!(engine.exclusivity_ok().await);
+
+    let dual = engine
+        .create_session(CreateSession {
+            file_ids: vec![a, b],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    assert!(dual.dual_deck && dual.mixer_active && dual.teach_enabled && dual.dual_waveform);
+    assert!(dual.decks.a.file_id.is_some() && dual.decks.b.file_id.is_some());
+    engine
+        .control(ControlOp::Crossfader { value: 1.0 })
+        .await
+        .unwrap();
+    assert!((engine.state().await.crossfader - 1.0).abs() < 1e-4);
+}
+
+#[tokio::test]
+async fn preserve_and_resume_survive_restart() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("engine.sqlite");
+    let a = dir.path().join("a.wav");
+    let b = dir.path().join("b.wav");
+    click(&a, 120.0);
+    click(&b, 120.0);
+    let engine = FileEngine::open(&db, EngineOptions::default())
+        .await
+        .unwrap();
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    engine.register_asset(asset("file-b", &b)).await.unwrap();
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into(), "file-b".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    let id = created.session_id.clone().unwrap();
+    engine
+        .control(ControlOp::Seek {
+            deck: DeckId::A,
+            position_ms: 1_500.0,
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Quantize {
+            deck: DeckId::A,
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::HotCue {
+            deck: DeckId::A,
+            index: 3,
+            action: "set".into(),
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Fader {
+            deck: DeckId::B,
+            value: 0.25,
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    let preserved = engine.preserve(&id).await.unwrap();
+    assert!(preserved.preserved);
+    assert!(!preserved.file_sounding);
+    assert!(!preserved.official_sounding);
+    assert_eq!(preserved.decks.a.file_id.as_deref(), Some("file-a"));
+    assert_eq!(preserved.decks.b.file_id.as_deref(), Some("file-b"));
+    assert!((preserved.decks.b.fader - 0.25).abs() < 1e-4);
+    assert!(preserved.decks.a.hot_cues.iter().any(|cue| cue.index == 3));
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = FileEngine::open(&db, EngineOptions::default())
+        .await
+        .unwrap();
+    let current = engine.current_session().await.unwrap().unwrap();
+    assert!(current.preserved);
+    assert_eq!(current.session_id.as_deref(), Some(id.as_str()));
+    assert_eq!(current.decks.a.file_id.as_deref(), Some("file-a"));
+    assert_eq!(current.decks.b.file_id.as_deref(), Some("file-b"));
+    assert!((current.decks.b.fader - 0.25).abs() < 1e-4);
+    assert!(current.decks.a.hot_cues.iter().any(|cue| cue.index == 3));
+    assert!((current.decks.a.position_ms - 1_500.0).abs() < 30.0);
+    assert!(!current.audio_device_open);
+    let resumed = engine.resume(&id).await.unwrap();
+    assert!(!resumed.preserved);
+    assert_eq!(resumed.layer, "file");
+    assert!(resumed.file_accepts_transport);
+    assert!(!resumed.official_accepts_transport);
+    assert_eq!(resumed.decks.a.file_id.as_deref(), Some("file-a"));
+    assert_eq!(resumed.decks.b.file_id.as_deref(), Some("file-b"));
+    assert!(resumed.decks.a.playing);
+    assert!(engine.exclusivity_ok().await);
+}
+
+#[tokio::test]
+async fn handoff_never_lets_both_layers_sound_or_accept_transport() {
+    let dir = TempDir::new().unwrap();
+    let (engine, a, _) = load_two(dir.path()).await;
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec![a.clone()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    let id = created.session_id.clone().unwrap();
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    assert!(engine.state().await.file_sounding);
+    assert!(engine.exclusivity_ok().await);
+
+    let denied = engine
+        .handoff_to_official(HandoffOfficial {
+            session_id: Some(id.clone()),
+            recording_id: Some("netease:1".into()),
+            preview: Some(false),
+            ..HandoffOfficial::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "ENGINE_HANDOFF_FAILED");
+    assert_eq!(engine.state().await.layer, "file");
+
+    let official = engine
+        .handoff_to_official(HandoffOfficial {
+            session_id: Some(id.clone()),
+            recording_id: Some("netease:1".into()),
+            encrypted_id: Some("enc".into()),
+            original_id: Some("1".into()),
+            preview: Some(true),
+            ..HandoffOfficial::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(official.layer, "official");
+    assert!(official.official_sounding && official.official_accepts_transport);
+    assert!(!official.file_sounding && !official.file_accepts_transport);
+    assert!(official.preserved);
+    assert_eq!(official.decks.a.file_id.as_deref(), Some(a.as_str()));
+    assert!(engine.exclusivity_ok().await);
+    let blocked = engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, "ENGINE_CONFLICT");
+
+    let rejected = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some("https://stream.example/track".into()),
+            deck: Some(DeckId::B),
+            session_id: Some(id.clone()),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, STREAM_NOT_ALLOWED);
+    let still = engine.state().await;
+    assert_eq!(still.layer, "official");
+    assert!(still.official_sounding && !still.file_sounding);
+    assert!(engine.exclusivity_ok().await);
+
+    let back = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some(a.clone()),
+            deck: Some(DeckId::A),
+            session_id: Some(id),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(back.layer, "file");
+    assert!(back.file_accepts_transport && !back.official_accepts_transport);
+    assert!(!back.official_sounding);
+    assert_eq!(back.decks.a.file_id.as_deref(), Some(a.as_str()));
+    assert!(engine.exclusivity_ok().await);
+}
+
+#[tokio::test]
+async fn device_profile_picks_split_or_phones() {
+    let dir = TempDir::new().unwrap();
+    let engine = open(dir.path()).await;
+    let state = engine.state().await;
+    assert_eq!(state.route, "split-lr");
+    assert!(state.split_locked && state.split_enabled);
+    assert_eq!(state.split_note, SPLIT_NOTE);
+    assert!((state.cue_gain_db - 3.0).abs() < 0.05);
+    assert_eq!(state.buffer_ms, 10);
+    set_devices(
+        &engine,
+        DeviceProfile {
+            output_count: 2,
+            max_channels: 2,
+        },
+        None,
+    )
+    .await;
+    let phones = engine.state().await;
+    assert_eq!(phones.route, "main-and-phones");
+    assert!(!phones.split_locked);
+    engine
+        .control(ControlOp::Split { enabled: true })
+        .await
+        .unwrap_err();
+    set_devices(
+        &engine,
+        DeviceProfile {
+            output_count: 1,
+            max_channels: 2,
+        },
+        Some(false),
+    )
+    .await;
+    let locked = engine.state().await;
+    assert_eq!(locked.route, "split-lr");
+    assert!(locked.split_locked);
+}
+
+#[tokio::test]
+async fn sessions_recipes_recordings_and_progress_persist() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("engine.sqlite");
+    let header = {
+        let engine = FileEngine::open(&db, EngineOptions::default())
+            .await
+            .unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        click(&a, 120.0);
+        click(&b, 118.0);
+        engine.register_asset(asset("file-a", &a)).await.unwrap();
+        engine.register_asset(asset("file-b", &b)).await.unwrap();
+        let created = engine
+            .create_session(CreateSession {
+                file_ids: vec!["file-a".into(), "file-b".into()],
+                ..CreateSession::default()
+            })
+            .await
+            .unwrap();
+        let id = created.session_id.clone().unwrap();
+        engine
+            .control(ControlOp::Sync {
+                deck: DeckId::B,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let demo = engine.teach_step(&id, 2).await.unwrap();
+        assert_eq!(demo["syncHandPracticed"], false);
+        engine
+            .control(ControlOp::Sync {
+                deck: DeckId::B,
+                enabled: false,
+            })
+            .await
+            .unwrap();
+        for step in 1..=4 {
+            engine.teach_step(&id, step).await.unwrap();
+        }
+        let progress = engine.progress().await;
+        assert!(progress.sync_hand_practiced);
+        assert_eq!(progress.teach_steps_completed & 0b1111, 0b1111);
+        engine
+            .save_recipe(
+                Some(id.clone()),
+                Some("过渡".into()),
+                json!([{ "op": "hotcue", "deck": "A", "index": 1, "positionMs": 800.0 }]),
+            )
+            .await
+            .unwrap();
+        let single = engine.recording("start", &id).await.unwrap();
+        assert_eq!(single["status"], "recording");
+        engine
+            .control(ControlOp::Play { deck: DeckId::A })
+            .await
+            .unwrap();
+        engine
+            .control(ControlOp::Play { deck: DeckId::B })
+            .await
+            .unwrap();
+        let _ = engine.render(2_000).await;
+        let stopped = engine.recording("stop", &id).await.unwrap();
+        assert_eq!(stopped["status"], "ready");
+        let path = PathBuf::from(stopped["path"].as_str().unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"RIFF"));
+        assert!(bytes.len() > 100);
+        engine.end_session(&id).await.unwrap();
+        let err = engine.recording("start", &id).await.unwrap_err();
+        assert_eq!(err.code, "ENGINE_CONFLICT");
+        engine.shutdown().await;
+        std::fs::read(&db).unwrap()
+    };
+    assert!(header.starts_with(b"SQLite format 3"));
+    std::fs::remove_file(dir.path().join("a.wav")).unwrap();
+    let engine = FileEngine::open(&db, EngineOptions::default())
+        .await
+        .unwrap();
+    assert!(engine.current_session().await.unwrap().is_none());
+    let recipes = engine.list_recipes().await.unwrap();
+    assert_eq!(recipes.len(), 1);
+    assert_eq!(recipes[0]["name"], "过渡");
+    let recordings = engine.list_recordings().await.unwrap();
+    assert_eq!(recordings.len(), 1);
+    assert_eq!(recordings[0]["status"], "ready");
+    let progress = engine.progress().await;
+    assert!(progress.sync_hand_practiced);
+    assert_eq!(progress.teach_steps_completed & 0b1111, 0b1111);
+}
+
+#[tokio::test]
+async fn partners_label_streams_and_stems_do_not_unload() {
+    let dir = TempDir::new().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let text = String::from_utf8_lossy(&buf);
+            let body = if text.contains("fileId=file-b") {
+                r#"{"workId":"w","fileId":"file-b","listenCount":4,"lastHeardAt":"2026-11-02T10:00:00+08:00"}"#
+            } else {
+                r#"{"workId":null,"fileId":"x","listenCount":0,"lastHeardAt":null}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        }
+    });
+    let mut opts = EngineOptions::default();
+    opts.nolan_base = Some(format!("http://127.0.0.1:{port}"));
+    let engine = FileEngine::open(&dir.path().join("engine.sqlite"), opts)
+        .await
+        .unwrap();
+    let a = dir.path().join("a.wav");
+    let b = dir.path().join("b.wav");
+    let c = dir.path().join("c.wav");
+    click(&a, 120.0);
+    click(&b, 122.0);
+    click(&c, 140.0);
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    let mut b_asset = asset("file-b", &b);
+    b_asset.bpm = Some(122.0);
+    b_asset.musical_key = Some("8B".into());
+    engine.register_asset(b_asset).await.unwrap();
+    let mut c_asset = asset("file-c", &c);
+    c_asset.bpm = Some(90.0);
+    c_asset.musical_key = Some("1A".into());
+    engine.register_asset(c_asset).await.unwrap();
+    engine
+        .register_asset(AssetRecord {
+            file_id: "stream-b".into(),
+            path: None,
+            title: "Only stream".into(),
+            artist: "Cloud".into(),
+            source_kind: "stream".into(),
+            is_placeholder: false,
+            engine_usable: false,
+            container: "stream".into(),
+            bpm: Some(121.0),
+            musical_key: Some("8A".into()),
+            recording_id: None,
+        })
+        .await
+        .unwrap();
+    let partners = engine.partners("file-a").await.unwrap();
+    assert!((2..=3).contains(&partners.len()), "{partners:?}");
+    assert!(partners
+        .iter()
+        .any(|p| p.file_id == "file-b" && p.can_load_to_deck));
+    let stream_only = {
+        let dir = TempDir::new().unwrap();
+        let engine = open(dir.path()).await;
+        let a = dir.path().join("a.wav");
+        click(&a, 120.0);
+        engine.register_asset(asset("file-a", &a)).await.unwrap();
+        engine
+            .register_asset(AssetRecord {
+                file_id: "only-stream".into(),
+                path: None,
+                title: "Stream".into(),
+                artist: "Cloud".into(),
+                source_kind: "stream".into(),
+                is_placeholder: false,
+                engine_usable: false,
+                container: "stream".into(),
+                bpm: Some(120.0),
+                musical_key: Some("8A".into()),
+                recording_id: None,
+            })
+            .await
+            .unwrap();
+        engine.partners("file-a").await.unwrap()
+    };
+    assert_eq!(stream_only.len(), 1);
+    assert!(!stream_only[0].can_load_to_deck);
+    assert_eq!(
+        stream_only[0].blocked_label.as_deref(),
+        Some(PARTNER_NEEDS_FILE)
+    );
+
+    let created = engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into(), "file-b".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    let before = (
+        created.decks.a.file_id.clone(),
+        created.decks.b.file_id.clone(),
+    );
+    let err = engine.request_stems("file-a").await.unwrap_err();
+    assert_eq!(err.code, "STEMS_UNAVAILABLE");
+    assert!(err.message.contains("分轨没做成"));
+    let after = engine.state().await;
+    assert_eq!(after.decks.a.file_id, before.0);
+    assert_eq!(after.decks.b.file_id, before.1);
+
+    let rows_before = engine.analysis_rows().await.unwrap();
+    let first = engine.analysis("file-c").await.unwrap();
+    assert_eq!(first["fromCache"], false);
+    assert!(first["peaks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v.is_number()));
+    assert!(first.get("image").is_none());
+    let second = engine.analysis("file-c").await.unwrap();
+    assert_eq!(second["fromCache"], true);
+    assert_eq!(engine.analysis_rows().await.unwrap(), rows_before + 1);
+
+    let bad = dir.path().join("notes.txt");
+    std::fs::write(&bad, b"not audio").unwrap();
+    engine
+        .register_asset(AssetRecord {
+            file_id: "bad".into(),
+            path: Some(bad.display().to_string()),
+            title: "bad".into(),
+            artist: "x".into(),
+            source_kind: "file".into(),
+            is_placeholder: false,
+            engine_usable: true,
+            container: "txt".into(),
+            bpm: None,
+            musical_key: None,
+            recording_id: None,
+        })
+        .await
+        .unwrap();
+    let err = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some("bad".into()),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "FORMAT_UNSUPPORTED");
+    assert!(engine.state().await.dual_deck);
+}
+
+#[tokio::test]
+async fn scrobble_failure_does_not_stop_playback() {
+    let dir = TempDir::new().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let text = String::from_utf8_lossy(&buf);
+            assert!(text.contains("\"engine\":\"file_engine\"") || text.contains("engine"));
+            let resp = "HTTP/1.1 500 ERR\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(resp.as_bytes()).await;
+        }
+    });
+    let mut opts = EngineOptions::default();
+    opts.nolan_base = Some(format!("http://127.0.0.1:{port}"));
+    let a = dir.path().join("a.wav");
+    click(&a, 120.0);
+    let engine = FileEngine::open(&dir.path().join("engine.sqlite"), opts)
+        .await
+        .unwrap();
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    engine
+        .create_session(CreateSession {
+            file_ids: vec!["file-a".into()],
+            ..CreateSession::default()
+        })
+        .await
+        .unwrap();
+    engine
+        .control(ControlOp::Play { deck: DeckId::A })
+        .await
+        .unwrap();
+    let _ = engine.render(SAMPLE_RATE as usize / 10).await;
+    engine
+        .control(ControlOp::Pause { deck: DeckId::A })
+        .await
+        .unwrap();
+    assert!(engine.state().await.layer == "file");
+    assert!(engine.pending_scrobble_count().await.unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn http_rejects_streams_and_websocket_pushes_peaks() {
+    let dir = TempDir::new().unwrap();
+    let a = dir.path().join("a.wav");
+    click(&a, 120.0);
+    let engine = open(dir.path()).await;
+    engine.register_asset(asset("file-a", &a)).await.unwrap();
+    let addr = serve_on(engine.clone(), "127.0.0.1:0").await.unwrap();
+    let reject = http(
+        &addr,
+        "POST",
+        "/v1/playback/hand-off/to-file",
+        Some(r#"{"fileId":"https://music.163.com/song"}"#),
+    )
+    .await;
+    assert_eq!(reject.0, 409);
+    assert!(reject.1.contains(STREAM_NOT_ALLOWED));
+
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let upgrade = format!(
+        "GET /v1/ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    socket.write_all(upgrade.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 2048];
+    let n = socket.read(&mut buf).await.unwrap();
+    let head = String::from_utf8_lossy(&buf[..n]);
+    assert!(head.contains("101"), "{head}");
+    http(
+        &addr,
+        "POST",
+        "/v1/practice/sessions",
+        Some(r#"{"fileIds":["file-a"],"primaryDeck":"A"}"#),
+    )
+    .await;
+    let mut collected = head.as_bytes().to_vec();
+    for _ in 0..8 {
+        let mut frame = vec![0u8; 65536];
+        let n =
+            match tokio::time::timeout(std::time::Duration::from_secs(1), socket.read(&mut frame))
+                .await
+            {
+                Ok(Ok(n)) => n,
+                _ => break,
+            };
+        collected.extend_from_slice(&frame[..n]);
+        let text = String::from_utf8_lossy(&collected);
+        if text.contains("peaks") || text.contains("positionMs") {
+            break;
+        }
+    }
+    let message = String::from_utf8_lossy(&collected);
+    assert!(
+        message.contains("engine.waveform")
+            || message.contains("engine.state")
+            || message.contains("positionMs"),
+        "{message}"
+    );
+    assert!(message.contains("peaks") || message.contains("positionMs"));
+    assert!(!message.contains("data:image"));
+    assert!(!message.contains(".png"));
+}
+
+async fn http(
+    addr: &std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    socket.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0);
+    (status, text)
+}

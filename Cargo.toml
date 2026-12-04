@@ -6,6 +6,7 @@ members = [
     "crates/aloud-official",
     "crates/aloud-library",
     "crates/aloud-playback",
+    "crates/aloud-file-engine",
 ]
 # Tauri shell excluded from default workspace — needs webkit2gtk, which this
 # environment does not have. Build separately: cd src-tauri && cargo build
