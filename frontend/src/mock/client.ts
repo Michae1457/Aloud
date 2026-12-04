@@ -209,7 +209,65 @@ function delay(ms: number = 50): Promise<void> {
 }
 
 export function createMockApiClient(): AloudApiClient {
+  /** Opt-in only via NEXT_PUBLIC_USE_MOCK=true — not the live path. */
   return {
+    readiness: {
+      coreReachable: async () => true,
+      listenReachable: async () => true,
+      fileEngineReachable: async () => true,
+    },
+    auth: {
+      getStatus: async () => ({ loggedIn: false }),
+    },
+    library: {
+      listAssets: async () => MOCK_TRACKS.filter((t) => t.fileConfirmed),
+      resolveSource: async (trackId) => {
+        const track = MOCK_TRACKS.find((t) => t.id === trackId);
+        return {
+          canHandoffToFile: Boolean(track?.fileConfirmed),
+          localAsset: track?.fileConfirmed
+            ? {
+                id: track.id,
+                filename: track.filePath || track.title,
+                title: track.title,
+                artist: track.artist,
+                durationMs: track.duration * 1000,
+                format: 'flac',
+                fileExists: true,
+              }
+            : undefined,
+          pendingMatches: [],
+        };
+      },
+      importFiles: async () => undefined,
+      importFolder: async () => undefined,
+      confirmMatch: async () => undefined,
+      pickAndImportFiles: async () => [],
+    },
+    playback: {
+      getLayer: async () => ({
+        activeLayer: mockState.engine.activeEngine,
+        handoffState: 'idle',
+        officialAvailable: true,
+        fileAvailable: true,
+      }),
+      handoffToFile: async () => {
+        mockState.updateEngine({ activeEngine: 'file', switching: false });
+      },
+      handoffToOfficial: async () => {
+        mockState.updateEngine({ activeEngine: 'official', switching: false });
+      },
+      subscribeLayer: (callback) => {
+        callback({
+          activeLayer: mockState.engine.activeEngine,
+          handoffState: 'idle',
+          officialAvailable: true,
+          fileAvailable: true,
+        });
+        return () => undefined;
+      },
+      subscribeEngineSwitching: () => () => undefined,
+    },
     player: {
       getState: async () => {
         await delay();
@@ -298,6 +356,7 @@ export function createMockApiClient(): AloudApiClient {
       },
     },
     timeMachine: {
+      getYears: async () => [2026, 2025, 2024],
       getHistory: async (year, month) => {
         await delay(100);
         return createMockMonthHistory(year, month);
@@ -324,6 +383,7 @@ export function createMockApiClient(): AloudApiClient {
         }));
         return { queue, canPlay: true };
       },
+      getRelationship: async () => null,
     },
     parallelLives: {
       getVersions: async (trackId) => {
@@ -336,12 +396,16 @@ export function createMockApiClient(): AloudApiClient {
       previewVersion: async () => {
         await delay(100);
       },
+      loadVersionToDeck: async () => {
+        await delay(100);
+      },
     },
     fileEngine: {
       getEngineState: async () => {
         await delay();
         return mockState.engine;
       },
+      getRawEngineState: async () => null,
       switchEngine: async (engine) => {
         await delay(200);
         mockState.updateEngine({ activeEngine: engine, switching: false });
@@ -356,7 +420,9 @@ export function createMockApiClient(): AloudApiClient {
       },
       loadToDeck: async (deck, filePath) => {
         await delay(300);
-        const track = MOCK_TRACKS.find(t => t.filePath === filePath);
+        const track = MOCK_TRACKS.find(
+          (t) => t.filePath === filePath || t.id === filePath
+        );
         if (track) {
           mockState.loadTrackToDeck(deck, track);
         }
@@ -447,6 +513,26 @@ export function createMockApiClient(): AloudApiClient {
         mockState.updateDeck(deck, {
           position: Math.max(0, state.position + delta),
         });
+      },
+      jog: async (deck, displacementMs) => {
+        await delay();
+        const state = deck === 'A' ? mockState.deckA : mockState.deckB;
+        mockState.updateDeck(deck, {
+          position: Math.max(0, state.position + displacementMs / 1000),
+        });
+      },
+      createSession: async () => {
+        await delay();
+      },
+      preserveSession: async () => {
+        await delay();
+      },
+      resumeSession: async () => {
+        await delay();
+      },
+      getPartners: async () => {
+        await delay();
+        return MOCK_PARTNERS;
       },
       subscribeDeckState: (deck, callback) => mockState.subscribeDeck(deck, callback),
       subscribeMixerState: (callback) => mockState.subscribeMixer(callback),

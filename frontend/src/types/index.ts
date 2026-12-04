@@ -67,6 +67,8 @@ export interface ListeningRecord {
   playedAt: number;
   source: SourceType;
   playCount: number;
+  workId?: string;
+  recordingId?: string;
 }
 
 export interface DayHistory {

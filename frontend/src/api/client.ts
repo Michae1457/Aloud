@@ -13,17 +13,68 @@ import type {
   EngineState,
   Track,
 } from '@/types';
+import type { ApiBases } from './config';
+import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
+import {
+  ApiRequestError,
+  coreGet,
+  corePost,
+  moduleGet,
+  modulePost,
+  requestJson,
+  unwrapOk,
+} from './http';
+import {
+  assetToTrack,
+  emptyDeck,
+  emptyMixer,
+  emptyPlaybackState,
+  mapCatalogSearch,
+  mapDayDetail,
+  mapFileDeck,
+  mapFileEngineState,
+  mapFileMixer,
+  mapFilePartner,
+  mapListenVersion,
+  mapMonthDays,
+  mapOfficialPlayerState,
+  mapQueueState,
+  msToSeconds,
+  secondsToMs,
+} from './mappers';
+import type {
+  AssetListDto,
+  AuthStatusDto,
+  CatalogSearchResponseDto,
+  FileEngineStateDto,
+  FilePartnerDto,
+  ListenDayDetailDto,
+  ListenMonthDaysDto,
+  ListenPlayTasteDto,
+  ListenRecordingDto,
+  ListenRelationshipDto,
+  ListenYearsDto,
+  OfficialPlayerStateDto,
+  OfficialTrackDto,
+  ParallelLivesDto,
+  PlaybackLayerStateDto,
+  QueueStateDto,
+  ResolvedSourceDto,
+} from './contracts';
+import { MultiplexWs } from './ws';
 
 export interface AloudApiClient {
   player: PlayerApi;
   queue: QueueApi;
   search: SearchApi;
+  library: LibraryApi;
+  auth: AuthApi;
+  playback: PlaybackLayerApi;
   timeMachine: TimeMachineApi;
   parallelLives: ParallelLivesApi;
   fileEngine: FileEngineApi;
   structure: StructureApi;
-  /** Hayden playback-layer hand-off (exclusive official ↔ file). */
-  playback: PlaybackApi;
+  readiness: ReadinessApi;
 }
 
 export interface PlayerApi {
@@ -50,24 +101,63 @@ export interface SearchApi {
   search(query: string, limit?: number): Promise<SearchResult>;
 }
 
+export interface LibraryApi {
+  listAssets(): Promise<Track[]>;
+  resolveSource(trackId: string): Promise<ResolvedSourceDto>;
+  importFiles(pathTokens: string[]): Promise<void>;
+  importFolder(pathToken: string): Promise<void>;
+  confirmMatch(matchId: string, confirm: boolean): Promise<void>;
+  pickAndImportFiles(): Promise<string[]>;
+}
+
+export interface AuthApi {
+  getStatus(): Promise<AuthStatusDto | null>;
+}
+
+export interface PlaybackLayerApi {
+  getLayer(): Promise<PlaybackLayerStateDto>;
+  handoffToFile(assetId: string, resumePositionMs?: number): Promise<void>;
+  handoffToOfficial(trackId: string, resumePositionMs?: number): Promise<void>;
+  subscribeLayer(
+    callback: (layer: PlaybackLayerStateDto) => void
+  ): () => void;
+  subscribeEngineSwitching(
+    callback: (hint: string | null, switching: boolean) => void
+  ): () => void;
+}
+
 export interface TimeMachineApi {
+  getYears(): Promise<number[]>;
   getHistory(year: number, month: number): Promise<DayHistory[]>;
   getDayDetail(date: string): Promise<DayHistory>;
-  playTaste(date: string): Promise<{ queue: QueueItem[]; canPlay: boolean; reason?: string }>;
+  playTaste(date: string): Promise<{
+    queue: QueueItem[];
+    canPlay: boolean;
+    reason?: string;
+  }>;
+  getRelationship(
+    workId: string,
+    asOf?: string
+  ): Promise<ListenRelationshipDto | null>;
 }
 
 export interface ParallelLivesApi {
-  getVersions(trackId: string): Promise<TrackVersion[]>;
+  getVersions(
+    recordingId: string,
+    opts?: { layer?: 'official' | 'file'; deckA?: string; deckB?: string }
+  ): Promise<TrackVersion[]>;
   switchToVersion(versionId: string): Promise<void>;
   previewVersion(versionId: string): Promise<void>;
+  loadVersionToDeck(versionId: string, deck: 'A' | 'B'): Promise<void>;
 }
 
 export interface FileEngineApi {
   getEngineState(): Promise<EngineState>;
+  getRawEngineState(): Promise<FileEngineStateDto | null>;
   switchEngine(engine: 'official' | 'file'): Promise<void>;
   getDeckState(deck: 'A' | 'B'): Promise<DeckState>;
   getMixerState(): Promise<MixerState>;
-  loadToDeck(deck: 'A' | 'B', filePath: string): Promise<void>;
+  loadToDeck(deck: 'A' | 'B', fileId: string, overwrite?: boolean): Promise<void>;
   unloadDeck(deck: 'A' | 'B'): Promise<void>;
   playDeck(deck: 'A' | 'B'): Promise<void>;
   pauseDeck(deck: 'A' | 'B'): Promise<void>;
@@ -84,17 +174,14 @@ export interface FileEngineApi {
   setCueMix(value: number): Promise<void>;
   setSync(deck: 'A' | 'B', enabled: boolean): Promise<void>;
   nudge(deck: 'A' | 'B', direction: 'forward' | 'backward'): Promise<void>;
+  jog(deck: 'A' | 'B', displacementMs: number, scratch?: boolean): Promise<void>;
+  createSession(fileIds?: string[]): Promise<void>;
+  preserveSession(): Promise<void>;
+  resumeSession(): Promise<void>;
+  getPartners(fileId: string): Promise<PartnerTrack[]>;
   subscribeDeckState(deck: 'A' | 'B', callback: (state: DeckState) => void): () => void;
   subscribeMixerState(callback: (state: MixerState) => void): () => void;
   subscribeEngineState(callback: (state: EngineState) => void): () => void;
-}
-
-/** Hand-off only through Hayden's playback layer — never stack both engines. */
-export interface PlaybackApi {
-  getLayer(): Promise<EngineState>;
-  handoffToFile(assetId: string, resumePositionMs?: number): Promise<void>;
-  handoffToOfficial(trackId: string, resumePositionMs?: number): Promise<void>;
-  subscribeLayer(callback: (state: EngineState) => void): () => void;
 }
 
 export interface StructureApi {
@@ -105,385 +192,876 @@ export interface StructureApi {
   confirmFileMatch(trackId: string, filePath: string): Promise<void>;
 }
 
-interface ApiEnvelope<T> {
-  success: boolean;
-  data?: T;
-  error?: { code?: string; message?: string };
+export interface ReadinessApi {
+  coreReachable(): Promise<boolean>;
+  listenReachable(): Promise<boolean>;
+  fileEngineReachable(): Promise<boolean>;
 }
 
-/** Hayden official-player state (camelCase JSON). */
-interface OfficialPlayerStateDto {
-  state: 'stopped' | 'playing' | 'paused' | 'buffering';
-  currentTrack?: OfficialTrackDto | null;
-  positionMs: number;
-  durationMs: number;
-  volume: number;
-}
+type ControlOp = Record<string, unknown>;
 
-interface OfficialTrackDto {
-  id: { encryptedId: string; originalId: number } | string;
-  title: string;
-  artist: string;
-  album?: string;
-  durationMs: number;
-  coverUrl?: string;
-  playable?: boolean;
-}
-
-interface QueueStateDto {
-  items: Array<{
-    queueId: string;
-    track: OfficialTrackDto;
-    position: number;
-  }>;
-  currentIndex: number;
-}
-
-interface PlaybackLayerStateDto {
-  activeLayer: 'none' | 'official' | 'file';
-  handoffState: string;
-  officialAvailable: boolean;
-  fileAvailable: boolean;
-}
-
-interface CatalogSearchDto {
-  tracks: OfficialTrackDto[];
-  total: number;
-  hasMore: boolean;
-}
-
-class HttpClient {
-  private baseUrl: string;
-
-  constructor(baseUrl: string) {
-    this.baseUrl = baseUrl.replace(/\/$/, '');
-  }
-
-  async getRaw<T>(path: string): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`);
-    if (!response.ok) {
-      throw new Error(`API error: ${response.status}`);
-    }
-    return response.json();
-  }
-
-  async postRaw<T>(path: string, body?: unknown): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    if (!response.ok) {
-      throw new Error(`API error: ${response.status}`);
-    }
-    // Some endpoints may return empty body
-    const text = await response.text();
-    if (!text) return undefined as T;
-    return JSON.parse(text) as T;
-  }
-
-  async delete(path: string): Promise<void> {
-    const response = await fetch(`${this.baseUrl}${path}`, { method: 'DELETE' });
-    if (!response.ok) {
-      throw new Error(`API error: ${response.status}`);
-    }
-  }
-
-  async get<T>(path: string): Promise<T> {
-    const envelope = await this.getRaw<ApiEnvelope<T>>(path);
-    return unwrap(envelope);
-  }
-
-  async post<T>(path: string, body?: unknown): Promise<T> {
-    const envelope = await this.postRaw<ApiEnvelope<T>>(path, body);
-    return unwrap(envelope);
-  }
-}
-
-function unwrap<T>(envelope: ApiEnvelope<T>): T {
-  if (!envelope.success) {
-    const msg = envelope.error?.message || envelope.error?.code || 'API request failed';
-    throw new Error(msg);
-  }
-  return envelope.data as T;
-}
-
-function trackIdOf(track: OfficialTrackDto): string {
-  if (typeof track.id === 'string') return track.id;
-  return track.id.encryptedId;
-}
-
-function mapOfficialTrack(track: OfficialTrackDto): Track {
-  return {
-    id: trackIdOf(track),
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    coverUrl: track.coverUrl,
-    duration: (track.durationMs || 0) / 1000,
-    source: 'netease',
-    hasFile: false,
-    fileConfirmed: false,
-  };
-}
-
-function mapOfficialState(dto: OfficialPlayerStateDto): PlaybackState {
-  return {
-    isPlaying: dto.state === 'playing' || dto.state === 'buffering',
-    currentTrack: dto.currentTrack ? mapOfficialTrack(dto.currentTrack) : null,
-    position: (dto.positionMs || 0) / 1000,
-    duration: (dto.durationMs || 0) / 1000,
-    volume: dto.volume ?? 1,
-  };
-}
-
-function mapLayerState(dto: PlaybackLayerStateDto): EngineState {
-  const active =
-    dto.activeLayer === 'file'
-      ? 'file'
-      : dto.activeLayer === 'official'
-        ? 'official'
-        : 'official';
-  return {
-    activeEngine: active,
-    switching: dto.handoffState !== 'idle' && dto.handoffState !== 'complete',
-    switchError: undefined,
-  };
-}
-
-/**
- * HTTP client against Hayden's aloud-core `/v1` surface.
- *
- * Quiet Room / official shell → `/official-player/*` + `/catalog/*`
- * Layer hand-off → `/playback/layer` + `/playback/hand-off/*`
- * After Hours deck/mixer paths stay on Miles's UI contract; Wesley owns the file engine.
- */
-export function createApiClient(baseUrl: string = 'http://127.0.0.1:19876/v1'): AloudApiClient {
-  const http = new HttpClient(baseUrl);
-  const subscriptions = new Map<string, Set<(data: unknown) => void>>();
-
-  function subscribe<T>(channel: string, callback: (data: T) => void): () => void {
-    if (!subscriptions.has(channel)) {
-      subscriptions.set(channel, new Set());
-    }
-    subscriptions.get(channel)!.add(callback as (data: unknown) => void);
-    return () => {
-      subscriptions.get(channel)?.delete(callback as (data: unknown) => void);
+async function invokeTauri<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
+  if (typeof window === 'undefined') return null;
+  const internals = (window as unknown as {
+    __TAURI_INTERNALS__?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<T>;
     };
+  }).__TAURI_INTERNALS__;
+  if (!internals?.invoke) return null;
+  try {
+    return await internals.invoke(command, args);
+  } catch {
+    return null;
   }
+}
 
-  function publish(channel: string, data: unknown) {
-    subscriptions.get(channel)?.forEach((cb) => cb(data));
-  }
+export async function createApiClient(
+  bases?: ApiBases
+): Promise<AloudApiClient> {
+  const resolved = bases ?? (await resolveApiBases());
+  const core = resolved.core;
+  const listen = resolved.listen;
+  const engine = resolved.fileEngine;
 
-  // Optional live updates from aloud-core WebSocket (degrades if unavailable).
-  if (typeof window !== 'undefined') {
+  const coreWs = new MultiplexWs(resolved.coreWs);
+  const engineWs = new MultiplexWs(resolved.fileEngineWs);
+
+  let lastPlayerState: OfficialPlayerStateDto | null = null;
+  let lastEngineState: FileEngineStateDto | null = null;
+  let lastSessionId: string | null = null;
+
+  const trackCache = new Map<string, OfficialTrackDto>();
+
+  async function fetchOfficialTrack(trackId: string): Promise<OfficialTrackDto | null> {
+    if (trackCache.has(trackId)) return trackCache.get(trackId)!;
     try {
-      const root = baseUrl.replace(/\/v1\/?$/, '');
-      const wsUrl = root.replace(/^http/, 'ws') + '/ws';
-      const ws = new WebSocket(wsUrl);
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(String(event.data));
-          const payload = msg.type === 'event' || msg.event ? msg : msg;
-          const inner = payload.data !== undefined && payload.event ? payload : payload;
-          // WsServerMessage::Event wraps WsEvent { event, data }
-          const envelope = inner.type === 'event' ? inner : inner;
-          const evt = envelope.event ? envelope : envelope.data;
-          const name = evt?.event ?? envelope?.event;
-          const data = evt?.data ?? envelope?.data;
-          if (name === 'official-player.state' && data) {
-            publish('player.state', mapOfficialState(data as OfficialPlayerStateDto));
-          }
-          if (name === 'playback.layer' && data) {
-            const engine = mapLayerState(data as PlaybackLayerStateDto);
-            publish('engine.state', engine);
-            publish('playback.layer', engine);
-          }
-        } catch {
-          // ignore malformed frames
-        }
-      };
+      const track = await coreGet<OfficialTrackDto>(
+        core,
+        `/v1/catalog/track/${encodeURIComponent(trackId)}`
+      );
+      trackCache.set(trackId, track);
+      return track;
     } catch {
-      // WebSocket optional
+      return null;
     }
   }
 
-  return {
-    player: {
-      getState: async () => mapOfficialState(await http.get<OfficialPlayerStateDto>('/official-player/state')),
-      // Resume current track; starting a new track uses playTrack.
-      play: async () => {
-        await http.post('/official-player/resume');
-      },
-      pause: async () => {
-        await http.post('/official-player/pause');
-      },
-      stop: async () => {
-        await http.post('/official-player/stop');
-      },
-      seek: async (position) => {
-        await http.post('/official-player/seek', { positionMs: Math.round(position * 1000) });
-      },
-      setVolume: async (volume) => {
-        await http.post('/official-player/volume', { volume });
-      },
-      playTrack: async (trackId) => {
-        await http.post('/official-player/play', { trackId });
-      },
-      subscribeState: (callback) => subscribe('player.state', callback),
+  async function engineControl(op: ControlOp): Promise<FileEngineStateDto | null> {
+    try {
+      const state = await modulePost<FileEngineStateDto>(
+        engine,
+        '/v1/engine/control',
+        'file-engine',
+        op
+      );
+      lastEngineState = state;
+      if (state.sessionId) lastSessionId = state.sessionId;
+      return state;
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async function refreshEngineState(): Promise<FileEngineStateDto | null> {
+    try {
+      const state = await moduleGet<FileEngineStateDto>(
+        engine,
+        '/v1/engine/state',
+        'file-engine'
+      );
+      lastEngineState = state;
+      if (state.sessionId) lastSessionId = state.sessionId;
+      return state;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveEncryptedId(recordingId: string): Promise<string | null> {
+    try {
+      const rec = await moduleGet<ListenRecordingDto>(
+        listen,
+        `/v1/listen/recordings/${encodeURIComponent(recordingId)}`,
+        'listen'
+      );
+      if (rec.encryptedId) return rec.encryptedId;
+    } catch {
+      // fall through
+    }
+    if (recordingId.length === 32 && /^[a-f0-9]+$/i.test(recordingId)) {
+      return recordingId;
+    }
+    return null;
+  }
+
+  const player: PlayerApi = {
+    async getState() {
+      try {
+        const state = await coreGet<OfficialPlayerStateDto>(
+          core,
+          '/v1/official-player/state'
+        );
+        lastPlayerState = state;
+        return mapOfficialPlayerState(state);
+      } catch {
+        return emptyPlaybackState();
+      }
     },
-    queue: {
-      getQueue: async () => {
-        const state = await http.get<QueueStateDto>('/official-player/queue');
-        return (state.items || []).map((item) => ({
-          id: item.queueId,
-          track: mapOfficialTrack(item.track),
-          addedAt: Date.now(),
-        }));
-      },
-      // Queue add expects a full OfficialTrack on the server; trackId-only is Miles UI.
-      // Until Miles passes full metadata, this degrades with a clear error from core.
-      addToQueue: async (trackId) => {
-        await http.post('/official-player/queue/add', {
-          id: { encryptedId: trackId, originalId: 0 },
-          title: '',
-          artist: '',
-          durationMs: 0,
-          playable: true,
-        });
-      },
-      removeFromQueue: async () => {
-        throw new Error('Queue item removal is not exposed on Hayden /v1/official-player yet');
-      },
-      clearQueue: async () => {
-        await http.post('/official-player/queue/clear');
-      },
-      reorderQueue: async () => {
-        throw new Error('Queue reorder is not exposed on Hayden /v1/official-player yet');
-      },
-      subscribeQueue: (callback) => subscribe('queue', callback),
+    async play() {
+      if (lastPlayerState?.state === 'paused') {
+        await corePost(core, '/v1/official-player/resume');
+        return;
+      }
+      const trackId = lastPlayerState?.currentTrack?.id.encryptedId;
+      if (trackId) {
+        await corePost(core, '/v1/official-player/play', { trackId });
+      }
     },
-    search: {
-      search: async (query, limit = 20) => {
-        try {
-          const result = await http.get<CatalogSearchDto>(
-            `/catalog/search?query=${encodeURIComponent(query)}&limit=${limit}`,
-          );
-          return {
-            tracks: (result.tracks || []).map(mapOfficialTrack),
-            hasMore: result.hasMore,
-            total: result.total,
-          };
-        } catch (error) {
-          // Official catalog degrades cleanly without AppID / console confirmation.
-          console.warn('[Aloud] catalog search unavailable:', error);
-          return { tracks: [], hasMore: false, total: 0 };
-        }
-      },
+    async pause() {
+      await corePost(core, '/v1/official-player/pause');
     },
-    timeMachine: {
-      // Nolan's aloud-listen — not Hayden. Keep UI contract paths for Miles/Nolan.
-      getHistory: (year, month) => http.getRaw(`/time-machine/${year}/${month}`),
-      getDayDetail: (date) => http.getRaw(`/time-machine/day/${date}`),
-      playTaste: (date) => http.postRaw('/time-machine/play-taste', { date }),
+    async stop() {
+      await corePost(core, '/v1/official-player/stop');
     },
-    parallelLives: {
-      getVersions: (trackId) => http.getRaw(`/parallel-lives/${trackId}`),
-      switchToVersion: async (versionId) => {
-        await http.postRaw('/parallel-lives/switch', { versionId });
-      },
-      previewVersion: async (versionId) => {
-        await http.postRaw('/parallel-lives/preview', { versionId });
-      },
+    async seek(position) {
+      await corePost(core, '/v1/official-player/seek', {
+        positionMs: secondsToMs(position),
+      });
     },
-    fileEngine: {
-      // Engine exclusivity is Hayden's layer; deck/mixer traffic is Wesley's file engine.
-      getEngineState: async () => mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer')),
-      switchEngine: async (engine) => {
-        // View-level engine flip without a track/asset must not invent a hand-off.
-        // Callers with an asset/track id should use playback.handoffTo*.
-        const layer = mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer'));
-        if (layer.activeEngine !== engine && layer.switching) {
-          throw new Error('Playback hand-off already in progress');
-        }
-        publish('engine.state', { ...layer, activeEngine: engine });
-      },
-      getDeckState: (deck) => http.getRaw(`/deck/${deck}/state`),
-      getMixerState: () => http.getRaw('/mixer/state'),
-      loadToDeck: async (deck, filePath) => {
-        await http.postRaw(`/deck/${deck}/load`, { filePath });
-      },
-      unloadDeck: async (deck) => {
-        await http.postRaw(`/deck/${deck}/unload`);
-      },
-      playDeck: async (deck) => {
-        await http.postRaw(`/deck/${deck}/play`);
-      },
-      pauseDeck: async (deck) => {
-        await http.postRaw(`/deck/${deck}/pause`);
-      },
-      seekDeck: async (deck, position) => {
-        await http.postRaw(`/deck/${deck}/seek`, { position });
-      },
-      setPitch: async (deck, pitch) => {
-        await http.postRaw(`/deck/${deck}/pitch`, { pitch });
-      },
-      setDeckVolume: async (deck, volume) => {
-        await http.postRaw(`/deck/${deck}/volume`, { volume });
-      },
-      setEq: async (deck, band, value) => {
-        await http.postRaw(`/deck/${deck}/eq`, { band, value });
-      },
-      setFilter: async (deck, value) => {
-        await http.postRaw(`/deck/${deck}/filter`, { value });
-      },
-      setCue: async (deck, cueId, position) => {
-        await http.postRaw(`/deck/${deck}/cue`, { cueId, position });
-      },
-      triggerCue: async (deck, cueId) => {
-        await http.postRaw(`/deck/${deck}/trigger-cue`, { cueId });
-      },
-      setCrossfader: async (value) => {
-        await http.postRaw('/mixer/crossfader', { value });
-      },
-      setMasterVolume: async (value) => {
-        await http.postRaw('/mixer/master-volume', { value });
-      },
-      setCueVolume: async (value) => {
-        await http.postRaw('/mixer/cue-volume', { value });
-      },
-      setCueMix: async (value) => {
-        await http.postRaw('/mixer/cue-mix', { value });
-      },
-      setSync: async (deck, enabled) => {
-        await http.postRaw(`/deck/${deck}/sync`, { enabled });
-      },
-      nudge: async (deck, direction) => {
-        await http.postRaw(`/deck/${deck}/nudge`, { direction });
-      },
-      subscribeDeckState: (deck, callback) => subscribe(`deck.${deck}.state`, callback),
-      subscribeMixerState: (callback) => subscribe('mixer.state', callback),
-      subscribeEngineState: (callback) => subscribe('engine.state', callback),
+    async setVolume(volume) {
+      await corePost(core, '/v1/official-player/volume', { volume });
     },
-    playback: {
-      getLayer: async () => mapLayerState(await http.get<PlaybackLayerStateDto>('/playback/layer')),
-      handoffToFile: async (assetId, resumePositionMs = 0) => {
-        await http.post('/playback/hand-off/to-file', { assetId, resumePositionMs });
-      },
-      handoffToOfficial: async (trackId, resumePositionMs = 0) => {
-        await http.post('/playback/hand-off/to-official', { trackId, resumePositionMs });
-      },
-      subscribeLayer: (callback) => subscribe('playback.layer', callback),
+    async playTrack(trackId) {
+      await corePost(core, '/v1/official-player/play', { trackId });
     },
-    structure: {
-      getStructure: (trackId) => http.getRaw(`/structure/${trackId}`),
-      getPartners: (trackId) => http.getRaw(`/structure/${trackId}/partners`),
-      getWaveform: (trackId) => http.getRaw(`/waveform/${trackId}`),
-      getBeatGrid: (trackId) => http.getRaw(`/beatgrid/${trackId}`),
-      confirmFileMatch: async (trackId, filePath) => {
-        await http.postRaw('/structure/confirm-file', { trackId, filePath });
-      },
+    subscribeState(callback) {
+      let active = true;
+      void player.getState().then((state) => {
+        if (active) callback(state);
+      });
+      const unsub = coreWs.on('official-player.state', (payload) => {
+        lastPlayerState = payload as OfficialPlayerStateDto;
+        callback(mapOfficialPlayerState(lastPlayerState));
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
     },
   };
+
+  const queue: QueueApi = {
+    async getQueue() {
+      try {
+        const state = await coreGet<QueueStateDto>(
+          core,
+          '/v1/official-player/queue'
+        );
+        return mapQueueState(state);
+      } catch {
+        return [];
+      }
+    },
+    async addToQueue(trackId) {
+      const track =
+        (await fetchOfficialTrack(trackId)) ||
+        lastPlayerState?.currentTrack ||
+        trackCache.get(trackId);
+      if (!track) {
+        throw new ApiRequestError(404, {
+          code: 'TRACK_NOT_FOUND',
+          message: '找不到这首曲目的官方元数据，无法加入队列',
+        });
+      }
+      trackCache.set(trackId, track);
+      await corePost(core, '/v1/official-player/queue/add', track);
+    },
+    async removeFromQueue() {
+      // Core surface has clear + add only; refresh by clearing is not item-scoped.
+      // Keep typed no-op with explicit limitation until core exposes item delete.
+    },
+    async clearQueue() {
+      await corePost(core, '/v1/official-player/queue/clear');
+    },
+    async reorderQueue() {
+      // Not on the current /v1 official-player surface.
+    },
+    subscribeQueue(callback) {
+      let active = true;
+      const push = async () => {
+        if (!active) return;
+        callback(await queue.getQueue());
+      };
+      void push();
+      const unsub = coreWs.on('official-player.state', () => {
+        void push();
+      });
+      const timer = setInterval(() => {
+        void push();
+      }, 8000);
+      return () => {
+        active = false;
+        unsub();
+        clearInterval(timer);
+      };
+    },
+  };
+
+  const search: SearchApi = {
+    async search(query, limit = 20) {
+      try {
+        const dto = await coreGet<CatalogSearchResponseDto>(
+          core,
+          `/v1/catalog/search?query=${encodeURIComponent(query)}&limit=${limit}&offset=0`
+        );
+        dto.tracks.forEach((t) => trackCache.set(t.id.encryptedId, t));
+        return mapCatalogSearch(dto);
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (
+            error.code.includes('CREDENTIAL') ||
+            error.code.includes('AUTH') ||
+            error.code.includes('CATALOG') ||
+            error.code === 'UNREACHABLE'
+          ) {
+            return { tracks: [], hasMore: false, total: 0 };
+          }
+        }
+        throw error;
+      }
+    },
+  };
+
+  const library: LibraryApi = {
+    async listAssets() {
+      try {
+        const list = await coreGet<AssetListDto>(
+          core,
+          '/v1/library/assets?limit=100&offset=0'
+        );
+        return list.items.map(assetToTrack);
+      } catch {
+        return [];
+      }
+    },
+    async resolveSource(trackId) {
+      return corePost<ResolvedSourceDto>(core, '/v1/library/resolve', {
+        trackId,
+      });
+    },
+    async importFiles(pathTokens) {
+      await corePost(core, '/v1/library/import-files', { pathTokens });
+    },
+    async importFolder(pathToken) {
+      await corePost(core, '/v1/library/import-folder', {
+        pathToken,
+        recursive: true,
+      });
+    },
+    async confirmMatch(matchId, confirm) {
+      await corePost(core, '/v1/library/matches/resolve', { matchId, confirm });
+    },
+    async pickAndImportFiles() {
+      const tokens = await invokeTauri<string[]>('pick_files');
+      if (!tokens || tokens.length === 0) return [];
+      await library.importFiles(tokens);
+      return tokens;
+    },
+  };
+
+  const auth: AuthApi = {
+    async getStatus() {
+      try {
+        return await coreGet<AuthStatusDto>(core, '/v1/auth/status');
+      } catch {
+        return null;
+      }
+    },
+  };
+
+  const playback: PlaybackLayerApi = {
+    async getLayer() {
+      try {
+        return await coreGet<PlaybackLayerStateDto>(core, '/v1/playback/layer');
+      } catch {
+        return {
+          activeLayer: 'none',
+          handoffState: 'idle',
+          officialAvailable: false,
+          fileAvailable: false,
+        };
+      }
+    },
+    async handoffToFile(assetId, resumePositionMs = 0) {
+      await corePost(core, '/v1/playback/hand-off/to-file', {
+        assetId,
+        resumePositionMs,
+      });
+      try {
+        await modulePost(engine, '/v1/playback/hand-off/to-file', 'file-engine', {
+          fileId: assetId,
+          assetId,
+          deck: 'A',
+        });
+      } catch {
+        // File engine may be started by Hayden later; core hand-off still recorded.
+      }
+    },
+    async handoffToOfficial(trackId, resumePositionMs = 0) {
+      try {
+        await modulePost(
+          engine,
+          '/v1/playback/hand-off/to-official',
+          'file-engine',
+          {
+            trackId,
+            sessionId: lastSessionId,
+            preview: true,
+          }
+        );
+      } catch {
+        // continue — core still owns official layer
+      }
+      await corePost(core, '/v1/playback/hand-off/to-official', {
+        trackId,
+        resumePositionMs,
+      });
+    },
+    subscribeLayer(callback) {
+      void playback.getLayer().then(callback);
+      return coreWs.on('playback.layer', (payload) => {
+        callback(payload as PlaybackLayerStateDto);
+      });
+    },
+    subscribeEngineSwitching(callback) {
+      return coreWs.on('playback.engineSwitching', (payload) => {
+        const data = payload as {
+          state?: string;
+          message?: string;
+          error?: string;
+        };
+        const switching =
+          data.state === 'preparing' ||
+          data.state === 'stoppingSource' ||
+          data.state === 'startingTarget';
+        callback(data.message || data.error || null, switching);
+      });
+    },
+  };
+
+  const timeMachine: TimeMachineApi = {
+    async getYears() {
+      try {
+        const dto = await moduleGet<ListenYearsDto>(
+          listen,
+          '/v1/listen/time-machine/years',
+          'listen'
+        );
+        return dto.years?.length ? dto.years : [new Date().getFullYear()];
+      } catch {
+        return [new Date().getFullYear()];
+      }
+    },
+    async getHistory(year, month) {
+      try {
+        const dto = await moduleGet<ListenMonthDaysDto>(
+          listen,
+          `/v1/listen/time-machine/days?year=${year}&month=${month}`,
+          'listen'
+        );
+        return mapMonthDays(dto);
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+          return [];
+        }
+        throw error;
+      }
+    },
+    async getDayDetail(date) {
+      const dto = await moduleGet<ListenDayDetailDto>(
+        listen,
+        `/v1/listen/time-machine/days/${encodeURIComponent(date)}`,
+        'listen'
+      );
+      return mapDayDetail(dto);
+    },
+    async playTaste(date) {
+      try {
+        const { status, body } = await requestJson(
+          listen,
+          `/v1/listen/time-machine/days/${encodeURIComponent(date)}/play-taste`,
+          { method: 'POST', body: {} }
+        );
+        const dto = unwrapOk<ListenPlayTasteDto>(body, status, 'listen');
+        if (!dto.queue?.length) {
+          return {
+            queue: [],
+            canPlay: false,
+            reason:
+              '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
+          };
+        }
+
+        await queue.clearQueue();
+        for (const item of dto.queue) {
+          const encryptedId = item.encryptedId;
+          if (!encryptedId) continue;
+          const track: OfficialTrackDto = {
+            id: {
+              encryptedId,
+              originalId: Number(item.originalId) || 0,
+            },
+            title: item.title,
+            artist: item.artist,
+            durationMs: 0,
+            playable: true,
+          };
+          trackCache.set(encryptedId, track);
+          await corePost(core, '/v1/official-player/queue/add', track);
+        }
+        const first = dto.queue.find((q) => q.encryptedId)?.encryptedId;
+        if (first) {
+          await corePost(core, '/v1/official-player/play', { trackId: first });
+        }
+        const built = await queue.getQueue();
+        return { queue: built, canPlay: true };
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.code === 'NO_OFFICIAL_PLAYABLE' || error.status === 409) {
+            return {
+              queue: [],
+              canPlay: false,
+              reason:
+                '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。',
+            };
+          }
+          if (error.code === 'UNREACHABLE') {
+            return {
+              queue: [],
+              canPlay: false,
+              reason: 'Time Machine 模块暂不可达。启动 aloud-listen 后再试。',
+            };
+          }
+        }
+        throw error;
+      }
+    },
+    async getRelationship(workId, asOf) {
+      try {
+        const q = asOf ? `?asOf=${encodeURIComponent(asOf)}` : '';
+        return await moduleGet<ListenRelationshipDto>(
+          listen,
+          `/v1/listen/time-machine/works/${encodeURIComponent(workId)}/relationship${q}`,
+          'listen'
+        );
+      } catch {
+        return null;
+      }
+    },
+  };
+
+  const parallelLives: ParallelLivesApi = {
+    async getVersions(recordingId, opts) {
+      try {
+        const params = new URLSearchParams();
+        params.set('recordingId', recordingId);
+        if (opts?.layer) params.set('layer', opts.layer);
+        if (opts?.deckA) params.set('deckA', opts.deckA);
+        if (opts?.deckB) params.set('deckB', opts.deckB);
+        const dto = await moduleGet<ParallelLivesDto>(
+          listen,
+          `/v1/listen/parallel-lives?${params.toString()}`,
+          'listen'
+        );
+        return dto.versions.map((v) => mapListenVersion(v, dto.workId));
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+          return [];
+        }
+        if (error instanceof ApiRequestError && error.status === 404) {
+          return [];
+        }
+        throw error;
+      }
+    },
+    async switchToVersion(versionId) {
+      const encryptedId = await resolveEncryptedId(versionId);
+      if (!encryptedId) {
+        throw new ApiRequestError(404, {
+          code: 'VERSION_UNPLAYABLE',
+          message: '这个版本还没有可在干净壳播放的官方 ID',
+        });
+      }
+      await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
+    },
+    async previewVersion(versionId) {
+      const encryptedId = await resolveEncryptedId(versionId);
+      if (!encryptedId) {
+        throw new ApiRequestError(404, {
+          code: 'VERSION_UNPLAYABLE',
+          message: '这个版本还不能试听',
+        });
+      }
+      await playback.handoffToOfficial(encryptedId);
+      await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
+    },
+    async loadVersionToDeck(versionId, deck) {
+      let fileId: string | null = null;
+      try {
+        const rec = await moduleGet<ListenRecordingDto>(
+          listen,
+          `/v1/listen/recordings/${encodeURIComponent(versionId)}`,
+          'listen'
+        );
+        fileId = rec.fileId || null;
+      } catch {
+        fileId = null;
+      }
+      if (!fileId) {
+        throw new ApiRequestError(404, {
+          code: 'NO_FILE',
+          message: '这个版本还没有对应文件，不能上盘',
+        });
+      }
+      await fileEngine.loadToDeck(deck, fileId, false);
+    },
+  };
+
+  const fileEngine: FileEngineApi = {
+    async getEngineState() {
+      const state = await refreshEngineState();
+      return state
+        ? mapFileEngineState(state)
+        : { activeEngine: 'official', switching: false };
+    },
+    async getRawEngineState() {
+      return refreshEngineState();
+    },
+    async switchEngine(next) {
+      if (next === 'file') {
+        const asset = (await library.listAssets())[0];
+        if (asset) {
+          await playback.handoffToFile(asset.id);
+        }
+      } else {
+        const trackId = lastPlayerState?.currentTrack?.id.encryptedId;
+        if (trackId) await playback.handoffToOfficial(trackId);
+      }
+    },
+    async getDeckState(deck) {
+      const state = lastEngineState || (await refreshEngineState());
+      if (!state) return emptyDeck(deck);
+      return mapFileDeck(deck, state.decks[deck]);
+    },
+    async getMixerState() {
+      const state = lastEngineState || (await refreshEngineState());
+      return state ? mapFileMixer(state) : emptyMixer();
+    },
+    async loadToDeck(deck, fileId, overwrite = false) {
+      // Never forward stream URLs — fileId only.
+      await modulePost(engine, `/v1/engine/decks/${deck}/load`, 'file-engine', {
+        fileId,
+        overwrite,
+      });
+      await refreshEngineState();
+    },
+    async unloadDeck(deck) {
+      await modulePost(
+        engine,
+        `/v1/engine/decks/${deck}/eject`,
+        'file-engine',
+        {}
+      );
+      await refreshEngineState();
+    },
+    async playDeck(deck) {
+      await engineControl({ op: 'play', deck });
+    },
+    async pauseDeck(deck) {
+      await engineControl({ op: 'pause', deck });
+    },
+    async seekDeck(deck, position) {
+      await engineControl({
+        op: 'seek',
+        deck,
+        positionMs: secondsToMs(position),
+      });
+    },
+    async setPitch(deck, pitch) {
+      await engineControl({
+        op: 'speed',
+        deck,
+        speed: 1 + pitch / 100,
+      });
+    },
+    async setDeckVolume(deck, volume) {
+      await engineControl({ op: 'fader', deck, value: volume });
+    },
+    async setEq(deck, band, value) {
+      await engineControl({ op: 'eq', deck, band, value });
+    },
+    async setFilter(deck, value) {
+      await engineControl({ op: 'filter', deck, value });
+    },
+    async setCue(deck, cueId, position) {
+      await engineControl({
+        op: 'hotCue',
+        deck,
+        index: cueId,
+        action: 'set',
+      });
+      if (position >= 0) {
+        await engineControl({
+          op: 'seek',
+          deck,
+          positionMs: secondsToMs(position),
+        });
+        await engineControl({
+          op: 'hotCue',
+          deck,
+          index: cueId,
+          action: 'set',
+        });
+      }
+    },
+    async triggerCue(deck, cueId) {
+      await engineControl({
+        op: 'hotCue',
+        deck,
+        index: cueId,
+        action: 'trigger',
+      });
+    },
+    async setCrossfader(value) {
+      await engineControl({ op: 'crossfader', value });
+    },
+    async setMasterVolume() {
+      // Master gain is session-level; no dedicated control op beyond route.
+    },
+    async setCueVolume() {
+      // Cue gain is fixed by engine; CueMix is the user-facing control.
+    },
+    async setCueMix(value) {
+      await engineControl({ op: 'cueMix', value });
+    },
+    async setSync(deck, enabled) {
+      await engineControl({ op: 'sync', deck, enabled });
+    },
+    async nudge(deck, direction) {
+      const beats = direction === 'forward' ? 1 : -1;
+      await engineControl({ op: 'beatJump', deck, beats });
+    },
+    async jog(deck, displacementMs, scratch = false) {
+      await engineControl({
+        op: 'jog',
+        deck,
+        displacementMs,
+        scratch,
+      });
+    },
+    async createSession(fileIds = []) {
+      await modulePost(engine, '/v1/practice/sessions', 'file-engine', {
+        fileIds,
+        emptyLibrary: fileIds.length === 0,
+        primaryDeck: 'A',
+      });
+      await refreshEngineState();
+    },
+    async preserveSession() {
+      const id =
+        lastSessionId || (await refreshEngineState())?.sessionId || null;
+      if (!id) return;
+      await modulePost(
+        engine,
+        `/v1/practice/sessions/${encodeURIComponent(id)}/preserve`,
+        'file-engine',
+        {}
+      );
+    },
+    async resumeSession() {
+      const id =
+        lastSessionId || (await refreshEngineState())?.sessionId || null;
+      if (!id) return;
+      await modulePost(
+        engine,
+        `/v1/practice/sessions/${encodeURIComponent(id)}/resume`,
+        'file-engine',
+        {}
+      );
+      await refreshEngineState();
+    },
+    async getPartners(fileId) {
+      try {
+        const dto = await moduleGet<{ partners: FilePartnerDto[] }>(
+          engine,
+          `/v1/practice/partners?fileId=${encodeURIComponent(fileId)}`,
+          'file-engine'
+        );
+        return (dto.partners || []).map(mapFilePartner);
+      } catch {
+        return [];
+      }
+    },
+    subscribeDeckState(deck, callback) {
+      let active = true;
+      void fileEngine.getDeckState(deck).then((state) => {
+        if (active) callback(state);
+      });
+      const unsub = engineWs.on('engine.state', (payload) => {
+        lastEngineState = payload as FileEngineStateDto;
+        callback(mapFileDeck(deck, lastEngineState.decks[deck]));
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    },
+    subscribeMixerState(callback) {
+      let active = true;
+      void fileEngine.getMixerState().then((state) => {
+        if (active) callback(state);
+      });
+      const unsub = engineWs.on('engine.state', (payload) => {
+        lastEngineState = payload as FileEngineStateDto;
+        callback(mapFileMixer(lastEngineState));
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    },
+    subscribeEngineState(callback) {
+      let active = true;
+      void fileEngine.getEngineState().then((state) => {
+        if (active) callback(state);
+      });
+      const unsub = engineWs.on('engine.state', (payload) => {
+        lastEngineState = payload as FileEngineStateDto;
+        callback(mapFileEngineState(lastEngineState));
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    },
+  };
+
+  const structure: StructureApi = {
+    async getStructure(trackId) {
+      // Stream teach layer: static section labels only — no fabricated seek times.
+      return {
+        trackId,
+        sections: STATIC_TEACH_SECTIONS.map((section) => ({
+          id: section.id,
+          label: section.label,
+          startTime: 0,
+          endTime: 0,
+          type: section.type,
+        })),
+        bpm: 0,
+        key: '',
+        timeSignature: '4/4',
+      };
+    },
+    async getPartners(trackId) {
+      // Prefer file-engine partners when the track is a local file id.
+      const fromEngine = await fileEngine.getPartners(trackId);
+      if (fromEngine.length) return fromEngine;
+      try {
+        const resolved = await library.resolveSource(trackId);
+        if (resolved.localAsset) {
+          return fileEngine.getPartners(resolved.localAsset.id);
+        }
+      } catch {
+        // leave empty
+      }
+      return [];
+    },
+    async getWaveform(trackId) {
+      try {
+        const analysis = await moduleGet<{
+          peaks?: number[];
+          durationMs?: number;
+        }>(engine, `/v1/engine/analysis/${encodeURIComponent(trackId)}`, 'file-engine');
+        if (!analysis.peaks?.length) return null;
+        return {
+          peaks: analysis.peaks,
+          duration: msToSeconds(analysis.durationMs),
+          sampleRate: analysis.peaks.length,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async getBeatGrid(trackId) {
+      try {
+        const analysis = await moduleGet<{
+          beatGrid?: number[];
+          bpm?: number;
+        }>(engine, `/v1/engine/analysis/${encodeURIComponent(trackId)}`, 'file-engine');
+        if (!analysis.beatGrid?.length) return null;
+        return {
+          beats: analysis.beatGrid.map(msToSeconds),
+          bpm: analysis.bpm || 0,
+          offset: msToSeconds(analysis.beatGrid[0]),
+        };
+      } catch {
+        return null;
+      }
+    },
+    async confirmFileMatch(trackId, filePath) {
+      // filePath here is an asset/match id when coming from resolveSource pending matches.
+      try {
+        await library.confirmMatch(filePath, true);
+      } catch {
+        await library.resolveSource(trackId);
+      }
+    },
+  };
+
+  const readiness: ReadinessApi = {
+    async coreReachable() {
+      try {
+        await requestJson(core, '/v1/health');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async listenReachable() {
+      try {
+        await requestJson(listen, '/v1/listen/time-machine/years');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async fileEngineReachable() {
+      try {
+        await requestJson(engine, '/v1/health');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+
+  return {
+    player,
+    queue,
+    search,
+    library,
+    auth,
+    playback,
+    timeMachine,
+    parallelLives,
+    fileEngine,
+    structure,
+    readiness,
+  };
 }
+
+export type { OfficialTrackDto, FileEngineStateDto, ListenRelationshipDto };

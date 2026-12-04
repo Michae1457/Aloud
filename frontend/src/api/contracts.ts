@@ -1,0 +1,249 @@
+/** Typed shapes matching the /v1 contracts on main (camelCase JSON). */
+
+export type OfficialTrackDto = {
+  id: { encryptedId: string; originalId: number };
+  title: string;
+  artist: string;
+  album?: string;
+  durationMs: number;
+  coverUrl?: string;
+  playable: boolean;
+  unavailableReason?: string;
+};
+
+export type OfficialPlayerStateDto = {
+  state: 'stopped' | 'playing' | 'paused' | 'buffering';
+  currentTrack?: OfficialTrackDto;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+  mpvHealthy: boolean;
+  serviceConnected: boolean;
+  timestamp?: string;
+};
+
+export type QueueItemDto = {
+  queueId: string;
+  track: OfficialTrackDto;
+  position: number;
+};
+
+export type QueueStateDto = {
+  items: QueueItemDto[];
+  currentIndex: number;
+  totalDurationMs: number;
+};
+
+export type CatalogSearchResponseDto = {
+  tracks: OfficialTrackDto[];
+  total: number;
+  offset: number;
+  hasMore: boolean;
+};
+
+export type AssetDto = {
+  id: string;
+  filename: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  durationMs: number;
+  format: string;
+  fileExists: boolean;
+};
+
+export type AssetListDto = {
+  items: AssetDto[];
+  total: number;
+  offset: number;
+  limit: number;
+};
+
+export type ResolvedSourceDto = {
+  officialTrack?: OfficialTrackDto;
+  localAsset?: AssetDto;
+  canHandoffToFile: boolean;
+  pendingMatches?: Array<{
+    id: string;
+    assetId: string;
+    trackEncryptedId: string;
+    confidence: number;
+    confirmed: boolean;
+    rejected: boolean;
+  }>;
+};
+
+export type PlaybackLayerStateDto = {
+  activeLayer: 'none' | 'official' | 'file';
+  handoffState: string;
+  officialAvailable: boolean;
+  fileAvailable: boolean;
+};
+
+export type AuthStatusDto = {
+  loggedIn?: boolean;
+  authenticated?: boolean;
+  nickname?: string;
+  displayName?: string;
+  [key: string]: unknown;
+};
+
+export type ListenDayItemDto = {
+  workId: string;
+  recordingId: string;
+  title: string;
+  artist: string;
+  coverUrl?: string | null;
+  listenCount?: number;
+  source: 'official' | 'local';
+  hasFile?: boolean;
+  fileId?: string | null;
+  canPlayInOfficialShell?: boolean;
+  officialId?: string | null;
+  encryptedId?: string | null;
+  isTopOfDay?: boolean;
+};
+
+export type ListenMonthDaysDto = {
+  year: number;
+  month: number;
+  days: Array<{
+    date: string;
+    empty: boolean;
+    items: ListenDayItemDto[];
+  }>;
+};
+
+export type ListenDayDetailDto = {
+  date: string;
+  weekday: string;
+  top: ListenDayItemDto[];
+  playTasteAvailable: boolean;
+};
+
+export type ListenPlayTasteDto = {
+  ok?: boolean;
+  code?: string;
+  reason?: string;
+  queue: Array<{
+    recordingId: string;
+    encryptedId?: string | null;
+    originalId?: string | number | null;
+    title: string;
+    artist: string;
+  }>;
+};
+
+export type ListenYearsDto = {
+  years: number[];
+  recordingStartedOn?: string | null;
+};
+
+export type ListenRelationshipDto = {
+  workId: string;
+  asOf?: string;
+  points: Array<{
+    weekStart: string;
+    officialCount: number;
+    localCount: number;
+  }>;
+  phases: {
+    startedRepeating: string | null;
+    cooledOff: string | null;
+    returned: string | null;
+  };
+};
+
+export type ListenVersionDto = {
+  recordingId: string | null;
+  title: string;
+  artist: string;
+  versionType: 'studio' | 'live' | 'remix' | 'cover' | 'unknown' | string;
+  year?: number | null;
+  sourceLabel?: string;
+  playableInOfficialShell?: boolean;
+  hasFile?: boolean;
+  fileId?: string | null;
+  onDeck?: 'A' | 'B' | null;
+  availability?: string;
+  placeholderPlatform?: string | null;
+  listenAction: 'switch_in_shell' | 'preview_leave_deck' | 'load_to_deck' | 'none';
+  current?: boolean;
+};
+
+export type ParallelLivesDto = {
+  workId: string;
+  currentRecordingId: string | null;
+  versions: ListenVersionDto[];
+};
+
+export type ListenRecordingDto = {
+  recordingId: string;
+  workId: string;
+  title: string;
+  artist: string;
+  versionType?: string;
+  year?: number | null;
+  durationMs?: number | null;
+  coverUrl?: string | null;
+  officialId?: string | null;
+  encryptedId?: string | null;
+  fileId?: string | null;
+  hasFile: boolean;
+  canPlayInOfficialShell: boolean;
+  availability?: string;
+  sourceLabel?: string;
+};
+
+export type FileEngineDeckDto = {
+  fileId?: string | null;
+  title: string;
+  artist: string;
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  bpm?: number | null;
+  key?: string | null;
+  keyName?: string | null;
+  speed: number;
+  keylock: boolean;
+  gain: number;
+  eq: { high: number; mid: number; low: number };
+  filter: number;
+  fader: number;
+  pfl: boolean;
+  quantize: boolean;
+  sync: boolean;
+  hotCues: Array<{ index: number; positionMs: number }>;
+  waveform: { peaks: number[]; beatGrid: number[] };
+  analysisStatus?: string;
+};
+
+export type FileEngineStateDto = {
+  layer: string;
+  fileSounding: boolean;
+  officialSounding: boolean;
+  dualDeck: boolean;
+  mixerActive: boolean;
+  preserved: boolean;
+  sessionId?: string | null;
+  workbench: string;
+  teachStep: number;
+  cueMix: number;
+  masterGain: number;
+  crossfader: number;
+  splitEnabled: boolean;
+  splitNote: string;
+  decks: { A: FileEngineDeckDto; B: FileEngineDeckDto };
+  ready: boolean;
+};
+
+export type FilePartnerDto = {
+  fileId: string;
+  title: string;
+  artist: string;
+  hasFile: boolean;
+  canLoadToDeck: boolean;
+  reason: string;
+  blockedLabel?: string | null;
+};

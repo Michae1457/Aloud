@@ -61,12 +61,33 @@ export function OfficialPlayerBar() {
     }
   };
 
-  const handlePutOnDeckA = () => {
-    setActiveEngine('file');
-    setCurrentView('after-hours');
+  const handlePutOnDeckA = async () => {
+    if (!state.currentTrack) return;
+    const api = getApiClient();
+    try {
+      const resolved = await api.library.resolveSource(state.currentTrack.id);
+      const assetId = resolved.localAsset?.id;
+      if (!assetId || !resolved.canHandoffToFile) {
+        openTeachStructure(state.currentTrack);
+        return;
+      }
+      await api.playback.handoffToFile(assetId);
+      await api.fileEngine.loadToDeck('A', assetId, true);
+      setActiveEngine('file');
+      setCurrentView('after-hours');
+    } catch {
+      openTeachStructure(state.currentTrack);
+    }
   };
 
-  const handleReturnToAfterHours = () => {
+  const handleReturnToAfterHours = async () => {
+    const api = getApiClient();
+    try {
+      await api.player.stop();
+      await api.fileEngine.resumeSession();
+    } catch {
+      // navigate anyway
+    }
     setActiveEngine('file');
     setCurrentView('after-hours');
   };
@@ -170,13 +191,13 @@ export function OfficialPlayerBar() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleReturnToAfterHours}
+              onClick={() => void handleReturnToAfterHours()}
             >
               回到 After Hours
             </Button>
           )}
           {currentTrack.fileConfirmed ? (
-            <Button variant="primary" size="sm" onClick={handlePutOnDeckA}>
+            <Button variant="primary" size="sm" onClick={() => void handlePutOnDeckA()}>
               放到 A 盘练
             </Button>
           ) : (

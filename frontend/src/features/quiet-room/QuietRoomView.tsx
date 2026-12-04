@@ -19,10 +19,12 @@ export function QuietRoomView() {
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
+  const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchHint, setSearchHint] = useState<string | null>(null);
 
   useEffect(() => {
     const api = getApiClient();
@@ -32,6 +34,7 @@ export function QuietRoomView() {
 
   const handleSearch = useCallback(async (query: string) => {
     setSearchQuery(query);
+    setSearchHint(null);
     if (!query.trim()) {
       setSearchResults(null);
       return;
@@ -42,8 +45,22 @@ export function QuietRoomView() {
       const api = getApiClient();
       const results = await api.search.search(query);
       setSearchResults(results);
-    } catch (error) {
-      console.error('Search failed:', error);
+      if (results.tracks.length === 0) {
+        const auth = await api.auth.getStatus();
+        const coreOk = await api.readiness.coreReachable();
+        if (!coreOk) {
+          setSearchHint('aloud-core 暂不可达。启动本机核心服务后再搜。');
+        } else if (!auth || !(auth.loggedIn || auth.authenticated)) {
+          setSearchHint(
+            '官方曲库搜索需要网易云开放平台授权。在设置里完成登录后再搜；本地文件库仍可从 After Hours 添加。'
+          );
+        } else {
+          setSearchHint('没有找到。换个关键词再搜一次。');
+        }
+      }
+    } catch {
+      setSearchResults({ tracks: [], hasMore: false, total: 0 });
+      setSearchHint('搜索失败。确认 aloud-core 已启动，且未走非官方接口。');
     } finally {
       setIsSearching(false);
     }
@@ -59,9 +76,36 @@ export function QuietRoomView() {
     await api.queue.addToQueue(track.id);
   };
 
-  const handleLoadToDeckA = () => {
-    setActiveEngine('file');
-    setCurrentView('after-hours');
+  const handleLoadToDeckA = async (track?: Track | null) => {
+    const api = getApiClient();
+    const target = track || playbackState.currentTrack;
+    if (!target) return;
+
+    setEngineSwitching(true, '正在切到文件引擎…');
+    try {
+      let assetId = target.fileConfirmed ? target.filePath || target.id : null;
+      if (!assetId || target.source === 'netease') {
+        const resolved = await api.library.resolveSource(target.id);
+        if (resolved.localAsset && resolved.canHandoffToFile) {
+          assetId = resolved.localAsset.id;
+        }
+      }
+      if (!assetId) {
+        setEngineSwitching(false, '这首还没有确认的本地文件，先听结构或添加文件。');
+        setTimeout(() => setEngineSwitching(false, null), 2400);
+        openTeachStructure(target);
+        return;
+      }
+      await api.playback.handoffToFile(assetId);
+      await api.fileEngine.loadToDeck('A', assetId, true);
+      setActiveEngine('file');
+      setCurrentView('after-hours');
+    } catch {
+      setEngineSwitching(false, '切到文件引擎失败。确认文件库与 file-engine 已启动。');
+      setTimeout(() => setEngineSwitching(false, null), 2400);
+      return;
+    }
+    setEngineSwitching(false, null);
   };
 
   const { currentTrack } = playbackState;
@@ -77,6 +121,9 @@ export function QuietRoomView() {
 
       <div className="flex-shrink-0 px-6 pb-4">
         <SearchBar onSearch={handleSearch} className="max-w-md" />
+        {searchHint && (
+          <p className="text-sm text-text-muted mt-2 max-w-xl">{searchHint}</p>
+        )}
       </div>
 
       <div className="flex-1 overflow-auto px-6 pb-6">
@@ -87,7 +134,7 @@ export function QuietRoomView() {
             onPlay={handlePlayTrack}
             onAddToQueue={handleAddToQueue}
             openTeachStructure={openTeachStructure}
-            onLoadToDeckA={handleLoadToDeckA}
+            onLoadToDeckA={(t) => handleLoadToDeckA(t)}
           />
         ) : (
           <div className="flex gap-8">
@@ -96,7 +143,7 @@ export function QuietRoomView() {
               track={currentTrack}
               onOpenParallelLives={() => currentTrack && openParallelLives(currentTrack.id)}
               onOpenTeach={() => currentTrack && openTeachStructure(currentTrack)}
-              onLoadToDeckA={handleLoadToDeckA}
+              onLoadToDeckA={() => handleLoadToDeckA(currentTrack)}
             />
             <Queue
               items={queue}
@@ -123,6 +170,31 @@ function NowPlaying({
 }) {
   const [localFileConfirmed, setLocalFileConfirmed] = useState(false);
   const [localFileRejected, setLocalFileRejected] = useState(false);
+  const [pendingMatchId, setPendingMatchId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!track || track.source !== 'netease') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const api = getApiClient();
+        const resolved = await api.library.resolveSource(track.id);
+        if (cancelled) return;
+        const pending = resolved.pendingMatches?.find(
+          (m) => !m.confirmed && !m.rejected
+        );
+        setPendingMatchId(pending?.id || null);
+        if (resolved.localAsset && resolved.canHandoffToFile) {
+          setLocalFileConfirmed(true);
+        }
+      } catch {
+        // leave defaults
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [track]);
 
   if (!track) {
     return (
@@ -136,7 +208,10 @@ function NowPlaying({
 
   const fileConfirmed = track.fileConfirmed || localFileConfirmed;
   const showFileMatchPrompt =
-    track.hasFile && !track.fileConfirmed && !localFileConfirmed && !localFileRejected;
+    (track.hasFile || pendingMatchId) &&
+    !track.fileConfirmed &&
+    !localFileConfirmed &&
+    !localFileRejected;
 
   return (
     <div className="w-80 flex-shrink-0">
@@ -175,14 +250,32 @@ function NowPlaying({
             <Button
               variant="primary"
               size="sm"
-              onClick={() => setLocalFileConfirmed(true)}
+              onClick={async () => {
+                if (pendingMatchId) {
+                  try {
+                    await getApiClient().library.confirmMatch(pendingMatchId, true);
+                  } catch {
+                    // still allow local confirm for UI
+                  }
+                }
+                setLocalFileConfirmed(true);
+              }}
             >
               就是这一首
             </Button>
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setLocalFileRejected(true)}
+              onClick={async () => {
+                if (pendingMatchId) {
+                  try {
+                    await getApiClient().library.confirmMatch(pendingMatchId, false);
+                  } catch {
+                    // ignore
+                  }
+                }
+                setLocalFileRejected(true);
+              }}
             >
               不是
             </Button>
@@ -260,7 +353,7 @@ function SearchResults({
   onPlay: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
   openTeachStructure: (track: Track) => void;
-  onLoadToDeckA: () => void;
+  onLoadToDeckA: (track: Track) => void;
 }) {
   if (isSearching) {
     return (
@@ -318,7 +411,7 @@ function SearchResults({
                 </Button>
               )}
               {track.fileConfirmed && (
-                <Button variant="ghost" size="sm" onClick={onLoadToDeckA}>
+                <Button variant="ghost" size="sm" onClick={() => onLoadToDeckA(track)}>
                   放到 A 盘练
                 </Button>
               )}

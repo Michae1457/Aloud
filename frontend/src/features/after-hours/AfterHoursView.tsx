@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { getApiClient } from '@/api';
 import { useDecksStore } from '@/store/decks';
 import { useAppStore } from '@/store/app';
@@ -12,7 +12,6 @@ import { JogWheel } from './components/JogWheel';
 import { DeckWaveform } from './components/DeckWaveform';
 import { HotCuePads, TransportButtons } from './components/HotCuePads';
 import { MixerPanel } from './components/MixerPanel';
-import { MOCK_TRACKS } from '@/mock/data';
 
 type ViewState = 'empty' | 'one' | 'both';
 
@@ -23,7 +22,6 @@ export function AfterHoursView() {
   const syncEnabled = useDecksStore((s) => s.syncEnabled);
   const updateDeck = useDecksStore((s) => s.updateDeck);
   const updateMixer = useDecksStore((s) => s.updateMixer);
-  const loadTrack = useDecksStore((s) => s.loadTrack);
   const setSync = useDecksStore((s) => s.setSync);
   const triggerCue = useDecksStore((s) => s.triggerCue);
   const setCuePoint = useDecksStore((s) => s.setCuePoint);
@@ -31,10 +29,14 @@ export function AfterHoursView() {
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
   const openParallelLives = useAppStore((s) => s.openParallelLives);
+  const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
+
+  const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
+  const [moduleHint, setModuleHint] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveEngine('file');
-    
+
     const api = getApiClient();
     const unsubA = api.fileEngine.subscribeDeckState('A', (state) => {
       useDecksStore.setState({ deckA: state });
@@ -45,6 +47,21 @@ export function AfterHoursView() {
     const unsubMixer = api.fileEngine.subscribeMixerState((state) => {
       useDecksStore.setState({ mixer: state });
     });
+
+    (async () => {
+      const reachable = await api.readiness.fileEngineReachable();
+      if (!reachable) {
+        setModuleHint(
+          '文件引擎暂不可达。启动 aloud-file-engine 后，才能把本地或已挂载文件放到双盘。'
+        );
+      }
+      try {
+        const assets = await api.library.listAssets();
+        setLibraryTracks(assets.filter((t) => t.fileConfirmed));
+      } catch {
+        setLibraryTracks([]);
+      }
+    })();
 
     return () => {
       unsubA();
@@ -59,11 +76,48 @@ export function AfterHoursView() {
     ? 'both'
     : 'one';
 
-  const handleLoadDemo = (deck: 'A' | 'B') => {
-    const track = deck === 'A' ? MOCK_TRACKS[0] : MOCK_TRACKS[1];
-    // File engine only accepts owned files — never official streaming
-    if (!track.fileConfirmed) return;
-    loadTrack(deck, track);
+  const loadOwnedFile = async (deck: 'A' | 'B', track: Track) => {
+    if (!track.fileConfirmed || track.source === 'netease' && !track.filePath) {
+      setModuleHint('完整双盘只接受你拥有的本地或已挂载文件，不接收流媒体。');
+      return;
+    }
+    const fileId = track.filePath || track.id;
+    const api = getApiClient();
+    setEngineSwitching(true, '正在加载文件到盘…');
+    try {
+      await api.playback.handoffToFile(fileId);
+      await api.fileEngine.loadToDeck(deck, fileId, false);
+      setActiveEngine('file');
+      setModuleHint(null);
+    } catch {
+      setModuleHint('上盘失败。确认文件仍在本机可读，且 file-engine 已启动。');
+    } finally {
+      setEngineSwitching(false, null);
+    }
+  };
+
+  const handleImportFiles = async (deck: 'A' | 'B' = 'A') => {
+    const api = getApiClient();
+    try {
+      const tokens = await api.library.pickAndImportFiles();
+      if (tokens.length === 0) {
+        // Not in Tauri, or user cancelled — fall back to listing existing assets.
+        const assets = await api.library.listAssets();
+        setLibraryTracks(assets.filter((t) => t.fileConfirmed));
+        if (assets.length === 0) {
+          setModuleHint(
+            '添加文件需要桌面壳的文件选择器，或先由 aloud-core 导入本机 / 已挂载目录。'
+          );
+        }
+        return;
+      }
+      const assets = await api.library.listAssets();
+      setLibraryTracks(assets.filter((t) => t.fileConfirmed));
+      const newest = assets[0];
+      if (newest) await loadOwnedFile(deck, newest);
+    } catch {
+      setModuleHint('导入失败。确认 aloud-core 文件库可用。');
+    }
   };
 
   const handlePlayPause = async (deck: 'A' | 'B') => {
@@ -84,6 +138,8 @@ export function AfterHoursView() {
   const handleScratch = useCallback((deck: 'A' | 'B', delta: number) => {
     const deckState = deck === 'A' ? deckA : deckB;
     if (!deckState.track) return;
+    const displacementMs = delta * deckState.track.duration * 100;
+    void getApiClient().fileEngine.jog(deck, displacementMs, true);
     const newPosition = Math.max(0, Math.min(
       deckState.track.duration,
       deckState.position + delta * deckState.track.duration * 0.1
@@ -96,39 +152,69 @@ export function AfterHoursView() {
     await api.fileEngine.nudge(deck, direction);
   };
 
-  const handleTriggerCue = (deck: 'A' | 'B', cueId: number) => {
+  const handleTriggerCue = async (deck: 'A' | 'B', cueId: number) => {
     triggerCue(deck, cueId);
+    await getApiClient().fileEngine.triggerCue(deck, cueId);
   };
 
-  const handleSetCue = (deck: 'A' | 'B', cueId: number) => {
+  const handleSetCue = async (deck: 'A' | 'B', cueId: number) => {
     const deckState = deck === 'A' ? deckA : deckB;
     setCuePoint(deck, {
       id: cueId,
       position: deckState.position,
       color: ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6'][cueId - 1],
     });
+    await getApiClient().fileEngine.setCue(deck, cueId, deckState.position);
   };
 
-  const handleMixerChange = (deck: 'A' | 'B', key: string, value: number | boolean) => {
+  const handleMixerChange = async (
+    deck: 'A' | 'B',
+    key: string,
+    value: number | boolean
+  ) => {
     const channelKey = deck === 'A' ? 'deckA' : 'deckB';
     updateMixer({
       [channelKey]: { ...mixer[channelKey], [key]: value },
     });
+    const api = getApiClient();
+    if (key === 'volume' && typeof value === 'number') {
+      await api.fileEngine.setDeckVolume(deck, value);
+    } else if (key === 'eqHigh' && typeof value === 'number') {
+      await api.fileEngine.setEq(deck, 'high', value);
+    } else if (key === 'eqMid' && typeof value === 'number') {
+      await api.fileEngine.setEq(deck, 'mid', value);
+    } else if (key === 'eqLow' && typeof value === 'number') {
+      await api.fileEngine.setEq(deck, 'low', value);
+    } else if (key === 'filter' && typeof value === 'number') {
+      await api.fileEngine.setFilter(deck, value);
+    }
   };
 
   if (viewState === 'empty') {
-    return <EmptyState onLoadDemo={() => handleLoadDemo('A')} openTeachStructure={openTeachStructure} />;
+    return (
+      <EmptyState
+        libraryTracks={libraryTracks}
+        moduleHint={moduleHint}
+        onImport={() => handleImportFiles('A')}
+        onLoadTrack={(track) => loadOwnedFile('A', track)}
+        openTeachStructure={openTeachStructure}
+      />
+    );
   }
 
   if (viewState === 'one') {
     const activeDeck = deckA.track ? 'A' : 'B';
     const activeTrack = deckA.track || deckB.track;
+    const otherDeck = activeDeck === 'A' ? 'B' : 'A';
 
     return (
       <OneFileState
         deck={activeDeck}
         track={activeTrack!}
-        onLoadOther={() => handleLoadDemo(activeDeck === 'A' ? 'B' : 'A')}
+        libraryTracks={libraryTracks}
+        moduleHint={moduleHint}
+        onLoadOther={(track) => loadOwnedFile(otherDeck, track)}
+        onImport={() => handleImportFiles(otherDeck)}
         openTeachStructure={openTeachStructure}
       />
     );
@@ -175,7 +261,11 @@ export function AfterHoursView() {
           onNudge={(dir) => handleNudge('A', dir)}
           onTriggerCue={(id) => handleTriggerCue('A', id)}
           onSetCue={(id) => handleSetCue('A', id)}
-          onSync={() => setSync('A', !syncEnabled.A)}
+          onSync={() => {
+            const next = !syncEnabled.A;
+            setSync('A', next);
+            void getApiClient().fileEngine.setSync('A', next);
+          }}
         />
 
         <MixerPanel
@@ -185,8 +275,14 @@ export function AfterHoursView() {
           cueMix={mixer.cueMix}
           onDeckAChange={(k, v) => handleMixerChange('A', k, v)}
           onDeckBChange={(k, v) => handleMixerChange('B', k, v)}
-          onCrossfaderChange={(v) => updateMixer({ crossfader: v })}
-          onCueMixChange={(v) => updateMixer({ cueMix: v })}
+          onCrossfaderChange={(v) => {
+            updateMixer({ crossfader: v });
+            void getApiClient().fileEngine.setCrossfader(v);
+          }}
+          onCueMixChange={(v) => {
+            updateMixer({ cueMix: v });
+            void getApiClient().fileEngine.setCueMix(v);
+          }}
           className="w-48 border-x border-border-subtle"
         />
 
@@ -199,7 +295,11 @@ export function AfterHoursView() {
           onNudge={(dir) => handleNudge('B', dir)}
           onTriggerCue={(id) => handleTriggerCue('B', id)}
           onSetCue={(id) => handleSetCue('B', id)}
-          onSync={() => setSync('B', !syncEnabled.B)}
+          onSync={() => {
+            const next = !syncEnabled.B;
+            setSync('B', next);
+            void getApiClient().fileEngine.setSync('B', next);
+          }}
         />
       </div>
 
@@ -336,10 +436,16 @@ function DeckColumn({
 }
 
 function EmptyState({
-  onLoadDemo,
+  libraryTracks,
+  moduleHint,
+  onImport,
+  onLoadTrack,
   openTeachStructure,
 }: {
-  onLoadDemo: () => void;
+  libraryTracks: Track[];
+  moduleHint: string | null;
+  onImport: () => void;
+  onLoadTrack: (track: Track) => void;
   openTeachStructure: (track: Track) => void;
 }) {
   return (
@@ -353,6 +459,10 @@ function EmptyState({
 
       <div className="flex-1 flex items-center justify-center px-6">
         <div className="w-full max-w-lg space-y-4">
+          {moduleHint && (
+            <p className="text-sm text-text-muted">{moduleHint}</p>
+          )}
+
           <div className="flex items-center justify-between gap-4 py-4 border-b border-border-subtle">
             <div>
               <div className="font-medium text-text-primary mb-1">添加文件</div>
@@ -360,10 +470,30 @@ function EmptyState({
                 从 Quiet Room 找一首有文件的歌，或添加本地 / 云盘文件到 A 盘。
               </p>
             </div>
-            <Button variant="file" onClick={onLoadDemo}>
+            <Button variant="file" onClick={onImport}>
               添加文件
             </Button>
           </div>
+
+          {libraryTracks.length > 0 && (
+            <div className="space-y-2 py-2">
+              <div className="text-sm font-medium text-text-secondary">文件库</div>
+              {libraryTracks.slice(0, 6).map((track) => (
+                <button
+                  key={track.id}
+                  type="button"
+                  onClick={() => onLoadTrack(track)}
+                  className="w-full flex items-center gap-3 p-2 rounded-lg hover:bg-bg-hover text-left"
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm text-text-primary truncate">{track.title}</div>
+                    <div className="text-xs text-text-secondary truncate">{track.artist}</div>
+                  </div>
+                  <Badge variant="file">放到 A 盘</Badge>
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-4 py-4 border-b border-border-subtle">
             <div>
@@ -372,7 +502,20 @@ function EmptyState({
                 先按讲解听段落。双盘仍锁定，等你有文件再展开。
               </p>
             </div>
-            <Button variant="secondary" onClick={() => openTeachStructure(MOCK_TRACKS[0])}>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                openTeachStructure({
+                  id: '',
+                  title: '当前曲',
+                  artist: '',
+                  duration: 0,
+                  source: 'netease',
+                  hasFile: false,
+                  fileConfirmed: false,
+                })
+              }
+            >
               听结构
             </Button>
           </div>
@@ -389,16 +532,23 @@ function EmptyState({
 function OneFileState({
   deck,
   track,
+  libraryTracks,
+  moduleHint,
   onLoadOther,
+  onImport,
   openTeachStructure,
 }: {
   deck: 'A' | 'B';
   track: Track;
-  onLoadOther: () => void;
+  libraryTracks: Track[];
+  moduleHint: string | null;
+  onLoadOther: (track: Track) => void;
+  onImport: () => void;
   openTeachStructure: (track: Track) => void;
 }) {
   const otherDeck = deck === 'A' ? 'B' : 'A';
   const deckColor = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
+  const candidates = libraryTracks.filter((t) => t.id !== track.id);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -444,12 +594,34 @@ function OneFileState({
             只有一路有文件时，先补上另一路，不开始残缺的对拍。
           </p>
 
+          {moduleHint && (
+            <p className="text-sm text-text-muted mb-4">{moduleHint}</p>
+          )}
+
           <div className="flex items-center gap-2 mb-6">
             <Badge variant="file">文件</Badge>
-            <Button variant="file" onClick={onLoadOther}>
+            <Button variant="file" onClick={onImport}>
               添加文件后才能放到 {otherDeck} 盘
             </Button>
           </div>
+
+          {candidates.length > 0 && (
+            <div className="space-y-2 mb-6">
+              {candidates.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onLoadOther(item)}
+                  className="w-full flex items-center justify-between gap-3 p-2 rounded-lg hover:bg-bg-hover text-left"
+                >
+                  <span className="text-sm text-text-primary truncate">
+                    {item.title} · {item.artist}
+                  </span>
+                  <span className="text-xs text-text-muted">放到 {otherDeck} 盘</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <Button variant="secondary" onClick={() => openTeachStructure(track)}>
             听结构
