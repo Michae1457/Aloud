@@ -1,0 +1,14 @@
+# Rust
+/target
+src-tauri/target
+
+# Secrets — never commit AppID, PrivateKey, tokens, or env files
+.env
+.env.*
+!.env.example
+*.pem
+credentials.json
+
+# OS / editor
+.DS_Store
+*.rs.bk

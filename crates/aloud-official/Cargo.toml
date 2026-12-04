@@ -1,0 +1,33 @@
+[package]
+name = "aloud-official"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aloud-types = { path = "../aloud-types" }
+
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { workspace = true }
+
+# Keyring for secure credential storage
+keyring = { workspace = true }
+
+# Process management
+tokio-process = "0.2"
+
+# IPC with mpv
+serde_repr = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+mockall = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -1,0 +1,23 @@
+[package]
+name = "aloud-playback"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aloud-types = { path = "../aloud-types" }
+aloud-library = { path = "../aloud-library" }
+aloud-official = { path = "../aloud-official" }
+
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+uuid = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
