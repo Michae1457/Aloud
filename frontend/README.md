@@ -34,7 +34,7 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Official NetEase streams stay on `/v1/official-player/*` — never HTMLAudio / Web Audio against unofficial URLs, never sent into the file engine.
 - Full dual-deck only via `/v1/engine/decks/:deck/load` with `fileId` (user-owned local / mounted-cloud assets).
 - `PlaybackRouter` mounts either `OfficialPlayerBar` or `FileEngineBar`, never both.
-- Commands are request-response; progress/state is subscribed (core `/ws`, file-engine `/v1/ws`).
+- Commands are request-response; progress/state is subscribed on **two separate sockets** (Wesley confirmed — do not collapse): Hayden core root `/ws`, Wesley file-engine `/v1/ws` (+ `/v1/engine/state`).
 - Official seek + catalog search stay typed gaps until Hayden’s console check lands — on-canvas next-step only; no hard-wired `/v1/official-player/seek` or `/v1/catalog/search`.
 
 ## Key `/v1` surfaces used
@@ -43,7 +43,7 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Official player (confirmed): `play` / `pause` / `resume` / `stop` / `volume` + `state` / `queue`
 - **Not hard-wired** (console check pending): `/v1/official-player/seek`, `/v1/catalog/search` — typed gaps + on-canvas next-step
 - Library import/assets/resolve/matches; playback layer + hand-off
-- Official-shell events: **root** `WS /ws` (separate from Wesley’s `/v1/ws`)
+- Official-shell events: **root** `WS /ws` (not Wesley’s `/v1/ws` — different socket)
 - Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`
 
 ### Nolan (`aloud-listen`) — `/v1/listen` only
@@ -55,7 +55,7 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Sessions: `/v1/practice/sessions` (+ `current`, `preserve`, `resume`)
 - Load: `/v1/engine/decks/:deck/load` (`fileId` only)
 - Control: `/v1/engine/control`
-- State / waveforms: `/v1/ws`, `/v1/engine/state`
+- State / waveforms: file-engine `/v1/ws` + `/v1/engine/state` (not Hayden’s `/ws`)
 - Handoff: `/v1/playback/hand-off/to-file`, `/v1/playback/hand-off/to-official`
 - Stream payloads → `STREAM_NOT_ALLOWED_IN_FILE_ENGINE` (on-canvas next step: add a user-owned file)
 

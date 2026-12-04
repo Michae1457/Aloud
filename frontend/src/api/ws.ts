@@ -1,5 +1,26 @@
 type Listener = (payload: unknown) => void;
 
+export type MultiplexWsRole = 'core' | 'file-engine';
+
+type MultiplexWsOptions = {
+  /**
+   * Two different sockets on two processes (Wesley + Hayden confirmed):
+   * - core → Hayden root WS /ws (official-shell events)
+   * - file-engine → Wesley /v1/ws (waveforms / engine.state)
+   * Never collapse these into one connection.
+   */
+  role: MultiplexWsRole;
+};
+
+const CORE_SUBSCRIBE_EVENTS = [
+  'official-player.state',
+  'playback.layer',
+  'playback.engineSwitching',
+  'auth.status',
+  'quota.status',
+  'library.changed',
+] as const;
+
 /**
  * Lightweight multiplexed WebSocket client.
  * Core events: `{ type: 'event', event: '...', data }` or tagged WsEvent.
@@ -7,14 +28,16 @@ type Listener = (payload: unknown) => void;
  */
 export class MultiplexWs {
   private url: string;
+  private role: MultiplexWsRole;
   private socket: WebSocket | null = null;
   private listeners = new Map<string, Set<Listener>>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(url: string) {
+  constructor(url: string, options: MultiplexWsOptions) {
     this.url = url;
+    this.role = options.role;
   }
 
   connect() {
@@ -35,19 +58,16 @@ export class MultiplexWs {
     }
 
     this.socket.onopen = () => {
-      this.socket?.send(
-        JSON.stringify({
-          type: 'subscribe',
-          events: [
-            'official-player.state',
-            'playback.layer',
-            'playback.engineSwitching',
-            'auth.status',
-            'quota.status',
-            'library.changed',
-          ],
-        })
-      );
+      // Only Hayden's core socket uses the official-shell subscribe handshake.
+      // Wesley's file-engine /v1/ws pushes engine.state without that subscribe.
+      if (this.role === 'core') {
+        this.socket?.send(
+          JSON.stringify({
+            type: 'subscribe',
+            events: [...CORE_SUBSCRIBE_EVENTS],
+          })
+        );
+      }
       this.pingTimer = setInterval(() => {
         this.socket?.send(
           JSON.stringify({ type: 'ping', timestamp: Date.now() })

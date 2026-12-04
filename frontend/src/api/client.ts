@@ -237,8 +237,13 @@ export async function createApiClient(
   const listen = resolved.listen;
   const engine = resolved.fileEngine;
 
-  const coreWs = new MultiplexWs(resolved.coreWs);
-  const engineWs = new MultiplexWs(resolved.fileEngineWs);
+  // Wesley confirmed: two different sockets — do not collapse.
+  // Hayden official-shell events → core root WS /ws
+  // Wesley After Hours waveforms / engine.state → file-engine /v1/ws
+  const coreWs = new MultiplexWs(resolved.coreWs, { role: 'core' });
+  const engineWs = new MultiplexWs(resolved.fileEngineWs, {
+    role: 'file-engine',
+  });
 
   let lastPlayerState: OfficialPlayerStateDto | null = null;
   let lastEngineState: FileEngineStateDto | null = null;

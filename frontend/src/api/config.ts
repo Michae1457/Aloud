@@ -91,9 +91,10 @@ export async function resolveApiBases(): Promise<ApiBases> {
     core,
     listen,
     fileEngine,
-    // Two sockets on two processes (confirmed on main + PR #7 / Wesley):
-    // Hayden aloud-core official events → root WS /ws
+    // Two sockets on two processes — Wesley confirmed do not collapse:
+    // Hayden aloud-core official-shell events → root WS /ws
     // Wesley aloud-file-engine state/waveforms → /v1/ws
+    // (+ HTTP GET /v1/engine/state for file-engine snapshots)
     coreWs: process.env.NEXT_PUBLIC_CORE_WS_URL || wsFromHttp(coreHttpForWs, '/ws'),
     fileEngineWs:
       process.env.NEXT_PUBLIC_FILE_ENGINE_WS_URL ||
