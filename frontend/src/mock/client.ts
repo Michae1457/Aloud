@@ -524,6 +524,7 @@ export function createMockApiClient(): AloudApiClient {
       createSession: async () => {
         await delay();
       },
+      getCurrentSession: async () => null,
       preserveSession: async () => {
         await delay();
       },

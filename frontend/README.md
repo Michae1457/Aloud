@@ -45,14 +45,18 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Playback layer + hand-off
 - WebSocket: `official-player.state`, `playback.layer`, `playback.engineSwitching`, …
 
-### Nolan (`aloud-listen`)
+### Nolan (`aloud-listen`) — `/v1/listen` only
 - `/v1/listen/time-machine/*`, `play-taste`, relationship
 - `/v1/listen/parallel-lives`, recordings, link-file
+- Frontend does **not** hard-wire official search for Parallel Lives. Missing listen fields stay typed gaps with on-canvas empty states.
 
-### Wesley (`aloud-file-engine`)
-- `/v1/engine/state`, decks load/eject, control, analysis
-- `/v1/practice/sessions`, partners, hand-off mirrors
-- WebSocket `engine.state`
+### Wesley (`aloud-file-engine`) — exact paths
+- Sessions: `/v1/practice/sessions` (+ `current`, `preserve`, `resume`)
+- Load: `/v1/engine/decks/:deck/load` (`fileId` only)
+- Control: `/v1/engine/control`
+- State / waveforms: `/v1/ws`, `/v1/engine/state`
+- Handoff: `/v1/playback/hand-off/to-file`, `/v1/playback/hand-off/to-official`
+- Stream payloads → `STREAM_NOT_ALLOWED_IN_FILE_ENGINE` (on-canvas next step: add a user-owned file)
 
 ## Fonts
 

@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect, useCallback, useState } from 'react';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { useDecksStore } from '@/store/decks';
 import { useAppStore } from '@/store/app';
 import type { DeckState, Track } from '@/types';
@@ -77,20 +81,32 @@ export function AfterHoursView() {
     : 'one';
 
   const loadOwnedFile = async (deck: 'A' | 'B', track: Track) => {
-    if (!track.fileConfirmed || track.source === 'netease' && !track.filePath) {
-      setModuleHint('完整双盘只接受你拥有的本地或已挂载文件，不接收流媒体。');
+    if (
+      !track.fileConfirmed ||
+      (track.source === 'netease' && !track.filePath)
+    ) {
+      setModuleHint(STREAM_REJECTED_NEXT_STEP);
       return;
     }
     const fileId = track.filePath || track.id;
     const api = getApiClient();
     setEngineSwitching(true, '正在加载文件到盘…');
     try {
+      // Exact Wesley paths: hand-off/to-file → engine/decks/:deck/load
       await api.playback.handoffToFile(fileId);
       await api.fileEngine.loadToDeck(deck, fileId, false);
       setActiveEngine('file');
       setModuleHint(null);
-    } catch {
-      setModuleHint('上盘失败。确认文件仍在本机可读，且 file-engine 已启动。');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.isStreamRejected()) {
+        setModuleHint(STREAM_REJECTED_NEXT_STEP);
+      } else if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+        setModuleHint(
+          '文件引擎暂不可达。启动 aloud-file-engine 后，才能把本地或已挂载文件放到双盘。'
+        );
+      } else {
+        setModuleHint('上盘失败。确认文件仍在本机可读，且 file-engine 已启动。');
+      }
     } finally {
       setEngineSwitching(false, null);
     }

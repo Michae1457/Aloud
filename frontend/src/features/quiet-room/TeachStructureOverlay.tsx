@@ -2,7 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { useAppStore } from '@/store/app';
 import type { TrackStructure, PartnerTrack } from '@/types';
 import { Cover } from '@/components/ui/Cover';
@@ -64,8 +68,12 @@ export function TeachStructureOverlay() {
       setActiveEngine('file');
       setCurrentView('after-hours');
       closeTeachStructure();
-    } catch {
-      setEngineSwitching(false, '上盘失败');
+    } catch (error) {
+      const hint =
+        error instanceof ApiRequestError && error.isStreamRejected()
+          ? STREAM_REJECTED_NEXT_STEP
+          : '上盘失败。确认是用户拥有的文件，且 file-engine 已启动。';
+      setEngineSwitching(false, hint);
       setTimeout(() => setEngineSwitching(false, null), 2000);
       return;
     }

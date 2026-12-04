@@ -1,5 +1,11 @@
 import type { ApiError } from '@/types';
 
+export const STREAM_NOT_ALLOWED_IN_FILE_ENGINE = 'STREAM_NOT_ALLOWED_IN_FILE_ENGINE';
+
+/** On-canvas next step when the file engine rejects a stream payload. */
+export const STREAM_REJECTED_NEXT_STEP =
+  '文件引擎只接受你自己的本地或已挂载文件，不接收流媒体。请添加用户拥有的文件后再上盘。';
+
 export class ApiRequestError extends Error {
   code: string;
   status: number;
@@ -11,6 +17,10 @@ export class ApiRequestError extends Error {
     this.status = status;
     this.code = error.code || 'REQUEST_FAILED';
     this.recoveryAction = error.recoveryAction;
+  }
+
+  isStreamRejected(): boolean {
+    return this.code === STREAM_NOT_ALLOWED_IN_FILE_ENGINE;
   }
 }
 

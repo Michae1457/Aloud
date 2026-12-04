@@ -17,6 +17,8 @@ import type { ApiBases } from './config';
 import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
 import {
   ApiRequestError,
+  STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
+  STREAM_REJECTED_NEXT_STEP,
   coreGet,
   corePost,
   moduleGet,
@@ -176,6 +178,7 @@ export interface FileEngineApi {
   nudge(deck: 'A' | 'B', direction: 'forward' | 'backward'): Promise<void>;
   jog(deck: 'A' | 'B', displacementMs: number, scratch?: boolean): Promise<void>;
   createSession(fileIds?: string[]): Promise<void>;
+  getCurrentSession(): Promise<FileEngineStateDto | null>;
   preserveSession(): Promise<void>;
   resumeSession(): Promise<void>;
   getPartners(fileId: string): Promise<PartnerTrack[]>;
@@ -280,6 +283,10 @@ export async function createApiClient(
     }
   }
 
+  /**
+   * Resolve a playable official encrypted ID from Nolan's listen ledger only.
+   * Do not call catalog search / unofficial APIs to invent missing fields.
+   */
   async function resolveEncryptedId(recordingId: string): Promise<string | null> {
     try {
       const rec = await moduleGet<ListenRecordingDto>(
@@ -289,12 +296,51 @@ export async function createApiClient(
       );
       if (rec.encryptedId) return rec.encryptedId;
     } catch {
-      // fall through
+      // Typed gap: listen has no recording / no encryptedId yet.
     }
+    // Quiet Room track ids from Hayden are already encrypted IDs (32-hex).
     if (recordingId.length === 32 && /^[a-f0-9]+$/i.test(recordingId)) {
       return recordingId;
     }
     return null;
+  }
+
+  function assertOwnedFileId(fileId: string): void {
+    const trimmed = fileId.trim();
+    const looksLikeUrl =
+      /^https?:\/\//i.test(trimmed) ||
+      trimmed.includes('://') ||
+      /\.(mp3|flac|m4a|aac)(\?|$)/i.test(trimmed);
+    const looksLikeStreamToken =
+      trimmed.startsWith('stream:') ||
+      trimmed.startsWith('netease:') ||
+      trimmed.startsWith('orpheus:');
+    if (!trimmed || looksLikeUrl || looksLikeStreamToken) {
+      throw new ApiRequestError(409, {
+        code: STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
+        message: STREAM_REJECTED_NEXT_STEP,
+        recoveryAction: 'add-owned-file',
+      });
+    }
+  }
+
+  async function resolvePracticeSessionId(): Promise<string | null> {
+    if (lastSessionId) return lastSessionId;
+    try {
+      const current = await moduleGet<FileEngineStateDto & { session?: null }>(
+        engine,
+        '/v1/practice/sessions/current',
+        'file-engine'
+      );
+      if (current.sessionId) {
+        lastSessionId = current.sessionId;
+        return current.sessionId;
+      }
+    } catch {
+      // fall through to engine state
+    }
+    const state = await refreshEngineState();
+    return state?.sessionId || null;
   }
 
   const player: PlayerApi = {
@@ -496,35 +542,31 @@ export async function createApiClient(
       }
     },
     async handoffToFile(assetId, resumePositionMs = 0) {
+      assertOwnedFileId(assetId);
+      // Exact confirmed paths: stop official (core) then file-engine hand-off.
       await corePost(core, '/v1/playback/hand-off/to-file', {
         assetId,
         resumePositionMs,
       });
-      try {
-        await modulePost(engine, '/v1/playback/hand-off/to-file', 'file-engine', {
-          fileId: assetId,
-          assetId,
-          deck: 'A',
-        });
-      } catch {
-        // File engine may be started by Hayden later; core hand-off still recorded.
-      }
+      await modulePost(engine, '/v1/playback/hand-off/to-file', 'file-engine', {
+        fileId: assetId,
+        assetId,
+        deck: 'A',
+      });
     },
     async handoffToOfficial(trackId, resumePositionMs = 0) {
-      try {
-        await modulePost(
-          engine,
-          '/v1/playback/hand-off/to-official',
-          'file-engine',
-          {
-            trackId,
-            sessionId: lastSessionId,
-            preview: true,
-          }
-        );
-      } catch {
-        // continue — core still owns official layer
-      }
+      const sessionId = await resolvePracticeSessionId();
+      // Exact confirmed path on file-engine, then core official layer.
+      await modulePost(
+        engine,
+        '/v1/playback/hand-off/to-official',
+        'file-engine',
+        {
+          trackId,
+          sessionId,
+          preview: true,
+        }
+      );
       await corePost(core, '/v1/playback/hand-off/to-official', {
         trackId,
         resumePositionMs,
@@ -663,6 +705,8 @@ export async function createApiClient(
     },
   };
 
+  // Nolan: Time Machine / Parallel Lives — /v1/listen only.
+  // Never hard-wire official catalog search here; missing fields stay typed gaps.
   const parallelLives: ParallelLivesApi = {
     async getVersions(recordingId, opts) {
       try {
@@ -691,8 +735,9 @@ export async function createApiClient(
       const encryptedId = await resolveEncryptedId(versionId);
       if (!encryptedId) {
         throw new ApiRequestError(404, {
-          code: 'VERSION_UNPLAYABLE',
-          message: '这个版本还没有可在干净壳播放的官方 ID',
+          code: 'LISTEN_FIELD_GAP',
+          message:
+            '对照里还没有可在干净壳播放的官方 ID。等 listen 账本补齐后再切换，不走非官方检索。',
         });
       }
       await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
@@ -701,10 +746,12 @@ export async function createApiClient(
       const encryptedId = await resolveEncryptedId(versionId);
       if (!encryptedId) {
         throw new ApiRequestError(404, {
-          code: 'VERSION_UNPLAYABLE',
-          message: '这个版本还不能试听',
+          code: 'LISTEN_FIELD_GAP',
+          message:
+            '这个版本还不能试听：listen 未提供官方 ID。不绕开走非官方接口。',
         });
       }
+      // Wesley handoff path, then Hayden official shell play.
       await playback.handoffToOfficial(encryptedId);
       await corePost(core, '/v1/official-player/play', { trackId: encryptedId });
     },
@@ -722,8 +769,8 @@ export async function createApiClient(
       }
       if (!fileId) {
         throw new ApiRequestError(404, {
-          code: 'NO_FILE',
-          message: '这个版本还没有对应文件，不能上盘',
+          code: 'LISTEN_FIELD_GAP',
+          message: '这个版本还没有对应文件 ID。添加用户拥有的文件后再上盘。',
         });
       }
       await fileEngine.loadToDeck(deck, fileId, false);
@@ -761,11 +808,24 @@ export async function createApiClient(
       return state ? mapFileMixer(state) : emptyMixer();
     },
     async loadToDeck(deck, fileId, overwrite = false) {
-      // Never forward stream URLs — fileId only.
-      await modulePost(engine, `/v1/engine/decks/${deck}/load`, 'file-engine', {
-        fileId,
-        overwrite,
-      });
+      // Exact path: POST /v1/engine/decks/:deck/load — fileId only.
+      // Never send streamId / streamUrl / officialId / url.
+      assertOwnedFileId(fileId);
+      try {
+        await modulePost(engine, `/v1/engine/decks/${deck}/load`, 'file-engine', {
+          fileId,
+          overwrite,
+        });
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.isStreamRejected()) {
+          throw new ApiRequestError(error.status || 409, {
+            code: STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
+            message: STREAM_REJECTED_NEXT_STEP,
+            recoveryAction: 'add-owned-file',
+          });
+        }
+        throw error;
+      }
       await refreshEngineState();
     },
     async unloadDeck(deck) {
@@ -863,6 +923,8 @@ export async function createApiClient(
       });
     },
     async createSession(fileIds = []) {
+      for (const id of fileIds) assertOwnedFileId(id);
+      // Exact path: POST /v1/practice/sessions
       await modulePost(engine, '/v1/practice/sessions', 'file-engine', {
         fileIds,
         emptyLibrary: fileIds.length === 0,
@@ -870,10 +932,27 @@ export async function createApiClient(
       });
       await refreshEngineState();
     },
+    async getCurrentSession() {
+      // Exact path: GET /v1/practice/sessions/current
+      try {
+        const current = await moduleGet<FileEngineStateDto>(
+          engine,
+          '/v1/practice/sessions/current',
+          'file-engine'
+        );
+        if (current.sessionId) {
+          lastSessionId = current.sessionId;
+          lastEngineState = current;
+        }
+        return current.sessionId ? current : null;
+      } catch {
+        return null;
+      }
+    },
     async preserveSession() {
-      const id =
-        lastSessionId || (await refreshEngineState())?.sessionId || null;
+      const id = await resolvePracticeSessionId();
       if (!id) return;
+      // Exact path: POST /v1/practice/sessions/:id/preserve
       await modulePost(
         engine,
         `/v1/practice/sessions/${encodeURIComponent(id)}/preserve`,
@@ -882,9 +961,9 @@ export async function createApiClient(
       );
     },
     async resumeSession() {
-      const id =
-        lastSessionId || (await refreshEngineState())?.sessionId || null;
+      const id = await resolvePracticeSessionId();
       if (!id) return;
+      // Exact path: POST /v1/practice/sessions/:id/resume
       await modulePost(
         engine,
         `/v1/practice/sessions/${encodeURIComponent(id)}/resume`,

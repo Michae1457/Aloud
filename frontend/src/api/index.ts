@@ -58,3 +58,8 @@ export function tryGetApiClient(): AloudApiClient | null {
 export type { AloudApiClient };
 export { createApiClient, createMockApiClient };
 export type { ApiBases } from './config';
+export {
+  ApiRequestError,
+  STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
+  STREAM_REJECTED_NEXT_STEP,
+} from './http';

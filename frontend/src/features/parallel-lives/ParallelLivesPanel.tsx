@@ -2,7 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
 import { useDecksStore } from '@/store/decks';
@@ -39,7 +43,7 @@ export function ParallelLivesPanel() {
         if (!reachable) {
           setVersions([]);
           setHint(
-            'Parallel Lives 依赖 aloud-listen。模块可达后会列出版本；官方检索仍需开放平台授权。'
+            'Parallel Lives 只接 /v1/listen。启动 aloud-listen 后会列出版本；不在此硬接官方检索。'
           );
           return;
         }
@@ -50,7 +54,9 @@ export function ParallelLivesPanel() {
         });
         setVersions(data);
         if (data.length === 0) {
-          setHint('暂无其他版本，或官方目录尚未接入。');
+          setHint(
+            '暂无其他版本。listen 未返回条目时不补非官方检索；缺字段保持空态。'
+          );
         }
       } catch {
         setVersions([]);
@@ -82,8 +88,17 @@ export function ParallelLivesPanel() {
   };
 
   const handleSwitchInShell = async (version: TrackVersion) => {
-    const api = getApiClient();
-    await api.parallelLives.switchToVersion(version.id);
+    try {
+      const api = getApiClient();
+      // Playback goes through Hayden shell; version list stays /v1/listen only.
+      await api.parallelLives.switchToVersion(version.id);
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+        setHint(error.message);
+      } else {
+        setHint('切换失败。对照只使用 /v1/listen，不补非官方检索。');
+      }
+    }
   };
 
   const handlePreviewLeaveDeck = async (listen: boolean) => {
@@ -94,6 +109,7 @@ export function ParallelLivesPanel() {
       if (activeEngine === 'file') {
         setEngineSwitching(true, '已离开双盘，回到干净播放壳试听流媒体版本。A、B 盘仍保留。');
         try {
+          // Exact: /v1/practice/sessions/:id/preserve then hand-off/to-official
           await api.fileEngine.preserveSession();
         } catch {
           // keep going — preserve is best-effort
@@ -101,7 +117,15 @@ export function ParallelLivesPanel() {
         setActiveEngine('official');
         setTimeout(() => setEngineSwitching(false), 2000);
       }
-      await api.parallelLives.previewVersion(confirmingPreview.id);
+      try {
+        await api.parallelLives.previewVersion(confirmingPreview.id);
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+          setHint(error.message);
+        } else {
+          setHint('试听失败。缺少 listen 官方 ID 时不绕行走非官方接口。');
+        }
+      }
     }
     setConfirmingPreview(null);
   };
@@ -110,12 +134,19 @@ export function ParallelLivesPanel() {
     if (!loadToDeckVersion) return;
     const api = getApiClient();
     try {
+      // fileId from /v1/listen/recordings → /v1/engine/decks/:deck/load
       await api.parallelLives.loadVersionToDeck(loadToDeckVersion.id, deck);
       setActiveEngine('file');
       setCurrentView('after-hours');
       closeParallelLives();
-    } catch {
-      setHint('上盘失败。确认该版本已有对应文件。');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.isStreamRejected()) {
+        setHint(STREAM_REJECTED_NEXT_STEP);
+      } else if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
+        setHint(error.message);
+      } else {
+        setHint('上盘失败。确认该版本在 listen 里已有对应文件 ID。');
+      }
     }
     setLoadToDeckVersion(null);
   };

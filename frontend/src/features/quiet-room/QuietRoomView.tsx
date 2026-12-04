@@ -1,7 +1,11 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { getApiClient } from '@/api';
+import {
+  getApiClient,
+  ApiRequestError,
+  STREAM_REJECTED_NEXT_STEP,
+} from '@/api';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import type { Track, QueueItem, SearchResult } from '@/types';
@@ -100,8 +104,12 @@ export function QuietRoomView() {
       await api.fileEngine.loadToDeck('A', assetId, true);
       setActiveEngine('file');
       setCurrentView('after-hours');
-    } catch {
-      setEngineSwitching(false, '切到文件引擎失败。确认文件库与 file-engine 已启动。');
+    } catch (error) {
+      const hint =
+        error instanceof ApiRequestError && error.isStreamRejected()
+          ? STREAM_REJECTED_NEXT_STEP
+          : '切到文件引擎失败。确认文件库与 file-engine 已启动。';
+      setEngineSwitching(false, hint);
       setTimeout(() => setEngineSwitching(false, null), 2400);
       return;
     }
