@@ -17,17 +17,24 @@ import type { ApiBases } from './config';
 import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
 import {
   ApiRequestError,
+  LAYER_CONFLICT,
+  LAYER_CONFLICT_NEXT_STEP,
   NO_OFFICIAL_PLAYABLE,
   NO_OFFICIAL_PLAYABLE_NEXT_STEP,
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
+  OFFICIAL_PLAYBACK_NOT_READY,
+  OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
+  QUOTA_EXCEEDED_NOTICE,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
   coreDelete,
+  coreEnvelopeStatus,
   coreGet,
   corePost,
   moduleGet,
   modulePost,
+  officialShellNotice,
   requestJson,
   unwrapCore,
   unwrapOk,
@@ -113,7 +120,11 @@ export interface PlayerApi {
   next(): Promise<void>;
   previous(): Promise<void>;
   setVolume(volume: number): Promise<void>;
-  playTrack(trackId: string): Promise<void>;
+  /**
+   * POST /v1/official-player/play.
+   * Pass originalId when the caller already has it (queue, state, play-taste).
+   */
+  playTrack(trackId: string, originalId?: number | string | null): Promise<void>;
   subscribeState(callback: (state: PlaybackState) => void): () => void;
 }
 
@@ -315,6 +326,13 @@ export async function createApiClient(
   // Hayden official-shell events → core root WS /ws
   // Wesley After Hours waveforms / engine.state → file-engine /v1/ws
   const coreWs = new MultiplexWs(resolved.coreWs, { role: 'core' });
+  let officialQuotaStopped = false;
+  coreWs.on('quota.status', (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const exceeded = (payload as { exceeded?: boolean }).exceeded;
+    if (exceeded === true) officialQuotaStopped = true;
+    if (exceeded === false) officialQuotaStopped = false;
+  });
   const engineWs = new MultiplexWs(resolved.fileEngineWs, {
     role: 'file-engine',
   });
@@ -324,12 +342,23 @@ export async function createApiClient(
   let lastSessionId: string | null = null;
 
   const trackCache = new Map<string, OfficialTrackDto>();
+  const originalIds = new Map<string, number>();
+  const playerStateListeners = new Set<(state: PlaybackState) => void>();
+  let playerSubscribers = 0;
+  let playerPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let playerStateEpoch = 0;
+
+  /**
+   * Assigned after `playback` exists. Official play must not start while the
+   * file layer is the active core layer (or while the file engine is still
+   * the sounding layer and core has not switched to official).
+   */
+  let fileLayerIsActive: () => Promise<boolean> = async () => false;
 
   async function fetchOfficialTrack(trackId: string): Promise<OfficialTrackDto | null> {
     if (trackCache.has(trackId)) return trackCache.get(trackId)!;
     try {
-      const track = await coreGet<OfficialTrackDto>(
-        core,
+      const track = await officialCoreGet<OfficialTrackDto>(
         `/v1/catalog/track/${encodeURIComponent(trackId)}`
       );
       trackCache.set(trackId, track);
@@ -339,18 +368,149 @@ export async function createApiClient(
     }
   }
 
-  /** Build /v1/official-player/play body; include originalId when known (ncm-cli needs both). */
-  function officialPlayBody(trackId: string): Record<string, unknown> {
-    const cached = trackCache.get(trackId);
+  function coerceOriginalId(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value) && value !== 0) {
+      return Math.trunc(value);
+    }
+    if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+      const parsed = Number(value.trim());
+      if (parsed !== 0) return parsed;
+    }
+    return undefined;
+  }
+
+  function rememberOriginalId(trackId: string, originalId: number | undefined) {
+    if (!trackId || originalId === undefined) return;
+    originalIds.set(trackId, originalId);
+    const existing = trackCache.get(trackId);
+    if (existing && !existing.id.originalId) {
+      trackCache.set(trackId, {
+        ...existing,
+        id: { ...existing.id, originalId },
+      });
+    }
+  }
+
+  /** Build /v1/official-player/play body; include originalId when the client already has it. */
+  function officialPlayBody(
+    trackId: string,
+    hinted?: number | string | null
+  ): Record<string, unknown> {
     const fromState =
       lastPlayerState?.currentTrack?.id.encryptedId === trackId
         ? lastPlayerState.currentTrack.id.originalId
         : undefined;
-    const originalId = cached?.id.originalId || fromState;
-    if (originalId && Number(originalId) !== 0) {
-      return { trackId, originalId: Number(originalId) };
+    const originalId =
+      coerceOriginalId(hinted) ||
+      originalIds.get(trackId) ||
+      coerceOriginalId(trackCache.get(trackId)?.id.originalId) ||
+      coerceOriginalId(fromState);
+    if (originalId) {
+      rememberOriginalId(trackId, originalId);
+      return { trackId, originalId };
     }
     return { trackId };
+  }
+
+  function cacheOfficialTrack(track: OfficialTrackDto | undefined) {
+    const encryptedId = track?.id?.encryptedId;
+    if (!track || !encryptedId) return;
+    trackCache.set(encryptedId, track);
+  }
+
+  function emitPlayerState(dto: OfficialPlayerStateDto): PlaybackState {
+    cacheOfficialTrack(dto.currentTrack);
+    lastPlayerState = dto;
+    const mapped = mapOfficialPlayerState(dto);
+    playerStateListeners.forEach((listener) => listener(mapped));
+    return mapped;
+  }
+
+  function stopPlayerPoll() {
+    if (playerPollTimer) clearTimeout(playerPollTimer);
+    playerPollTimer = null;
+  }
+
+  function quotaStoppedError(): ApiRequestError {
+    return new ApiRequestError(403, {
+      code: 'QUOTA_EXCEEDED',
+      message: QUOTA_EXCEEDED_NOTICE,
+    });
+  }
+
+  function noteQuota(error: unknown): void {
+    if (!(error instanceof ApiRequestError)) return;
+    const blob = `${error.code}\n${error.message}`;
+    if (
+      error.code === 'QUOTA_EXCEEDED' ||
+      blob.includes('QUOTA_EXCEEDED') ||
+      blob.includes('请求总量超限') ||
+      error.message.includes(QUOTA_EXCEEDED_NOTICE) ||
+      blob.toLowerCase().includes('quota exceeded')
+    ) {
+      officialQuotaStopped = true;
+    }
+  }
+
+  function assertOfficialQuotaOpen(): void {
+    if (officialQuotaStopped) throw quotaStoppedError();
+  }
+
+  async function officialCoreGet<T>(path: string): Promise<T> {
+    assertOfficialQuotaOpen();
+    try {
+      return await coreGet<T>(core, path);
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
+    }
+  }
+
+  function schedulePlayerPoll() {
+    stopPlayerPoll();
+    if (officialQuotaStopped || playerSubscribers <= 0) return;
+    const mode = lastPlayerState?.state;
+    const delay =
+      mode === 'playing' || mode === 'buffering'
+        ? 1000
+        : mode === 'paused'
+          ? 3000
+          : 0;
+    if (!delay) return;
+    playerPollTimer = setTimeout(() => {
+      void pullPlayerState().finally(() => schedulePlayerPoll());
+    }, delay);
+  }
+
+  /**
+   * GET /v1/official-player/state. Core does not push position ticks, so the
+   * shell polls this while a session is playing or paused.
+   */
+  async function pullPlayerState(): Promise<PlaybackState> {
+    const epoch = ++playerStateEpoch;
+    const dto = await officialPlayerGet<OfficialPlayerStateDto>('state');
+    if (epoch !== playerStateEpoch) {
+      return mapOfficialPlayerState(dto);
+    }
+    return emitPlayerState(dto);
+  }
+
+  async function settleOfficialState() {
+    try {
+      await pullPlayerState();
+    } catch {
+      // The command already landed; keep the last painted frame.
+    }
+    schedulePlayerPoll();
+  }
+
+  function layerConflictError(): ApiRequestError {
+    return new ApiRequestError(409, {
+      code: LAYER_CONFLICT,
+      message: LAYER_CONFLICT_NEXT_STEP,
+      recoveryAction: 'stop-file-layer',
+    });
   }
 
   async function engineControl(op: ControlOp): Promise<FileEngineStateDto | null> {
@@ -429,24 +589,53 @@ export async function createApiClient(
   }
 
   /**
-   * Official-player transport via Hayden IPC when in Tauri, else HTTP `/v1`.
-   * Confirmed: play / pause / resume / stop / volume / state / queue.
+   * Prefer desktop IPC. If the shell is absent or the bridge cannot reach
+   * core, use HTTP `/v1`. API error envelopes are not retried — IPC returns
+   * the same JSON body as HTTP, including 503 and LAYER_CONFLICT.
    */
-  async function officialPlayerGet<T>(action: 'state' | 'queue'): Promise<T> {
+  async function preferIpc(
+    ipc: () => Promise<unknown>,
+    http: () => Promise<unknown>
+  ): Promise<void> {
     if (isTauriShell()) {
       try {
-        const raw = await invokeOfficialPlayer(action);
-        return unwrapCore<T>(raw, 200);
-      } catch {
-        // fall through to HTTP
+        const raw = await ipc();
+        unwrapCore(raw, coreEnvelopeStatus(raw));
+        return;
+      } catch (error) {
+        if (error instanceof ApiRequestError) throw error;
       }
     }
-    return coreGet<T>(
-      core,
-      action === 'state'
-        ? '/v1/official-player/state'
-        : '/v1/official-player/queue'
-    );
+    await http();
+  }
+
+  /**
+   * Official-player transport.
+   * Play / pause / resume / stop / volume / state, plus catalog-era
+   * seek / next / previous / queue replace. Desktop IPC when present, else HTTP.
+   */
+  async function officialPlayerGet<T>(action: 'state' | 'queue'): Promise<T> {
+    assertOfficialQuotaOpen();
+    try {
+      if (isTauriShell()) {
+        try {
+          const raw = await invokeOfficialPlayer(action);
+          return unwrapCore<T>(raw, coreEnvelopeStatus(raw));
+        } catch (error) {
+          if (error instanceof ApiRequestError) throw error;
+        }
+      }
+      return await coreGet<T>(
+        core,
+        action === 'state'
+          ? '/v1/official-player/state'
+          : '/v1/official-player/queue'
+      );
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
+    }
   }
 
   async function officialPlayerPost(
@@ -464,14 +653,6 @@ export async function createApiClient(
       | 'queue_replace',
     body?: Record<string, unknown>
   ): Promise<void> {
-    if (isTauriShell()) {
-      try {
-        await invokeOfficialPlayer(action, body);
-        return;
-      } catch {
-        // fall through to HTTP
-      }
-    }
     const path =
       action === 'queue_add'
         ? '/v1/official-player/queue/add'
@@ -480,7 +661,17 @@ export async function createApiClient(
           : action === 'queue_replace'
             ? '/v1/official-player/queue'
             : `/v1/official-player/${action}`;
-    await corePost(core, path, body ?? {});
+    assertOfficialQuotaOpen();
+    try {
+      await preferIpc(
+        () => invokeOfficialPlayer(action, body),
+        () => corePost(core, path, body ?? {})
+      );
+    } catch (error) {
+      noteQuota(error);
+      if (officialQuotaStopped) throw quotaStoppedError();
+      throw error;
+    }
   }
 
   async function resolvePracticeSessionId(): Promise<string | null> {
@@ -502,31 +693,44 @@ export async function createApiClient(
     return state?.sessionId || null;
   }
 
+  async function assertOfficialPlayAllowed(): Promise<void> {
+    if (await fileLayerIsActive()) {
+      throw layerConflictError();
+    }
+  }
+
   const player: PlayerApi = {
     async getState() {
       try {
-        const state = await officialPlayerGet<OfficialPlayerStateDto>('state');
-        lastPlayerState = state;
-        return mapOfficialPlayerState(state);
+        return await pullPlayerState();
       } catch {
-        return emptyPlaybackState();
+        return lastPlayerState
+          ? mapOfficialPlayerState(lastPlayerState)
+          : emptyPlaybackState();
       }
     },
     async play() {
+      await assertOfficialPlayAllowed();
       if (lastPlayerState?.state === 'paused') {
         await officialPlayerPost('resume');
+        await settleOfficialState();
         return;
       }
       const trackId = lastPlayerState?.currentTrack?.id.encryptedId;
-      if (trackId) {
-        await officialPlayerPost('play', officialPlayBody(trackId));
-      }
+      if (!trackId) return;
+      await officialPlayerPost(
+        'play',
+        officialPlayBody(trackId, lastPlayerState?.currentTrack?.id.originalId)
+      );
+      await settleOfficialState();
     },
     async pause() {
       await officialPlayerPost('pause');
+      await settleOfficialState();
     },
     async stop() {
       await officialPlayerPost('stop');
+      await settleOfficialState();
     },
     async seek(position) {
       // Official `ncm-cli seek <seconds>` (listed in `ncm-cli commands`).
@@ -536,32 +740,58 @@ export async function createApiClient(
           ? Math.max(0, Math.floor(position * 1000))
           : Math.max(0, Math.floor(position));
       await officialPlayerPost('seek', { positionMs });
+      await settleOfficialState();
     },
     async next() {
       await officialPlayerPost('next');
+      await settleOfficialState();
     },
     async previous() {
       await officialPlayerPost('previous');
+      await settleOfficialState();
     },
     async setVolume(volume) {
-      await officialPlayerPost('volume', { volume });
+      if (!Number.isFinite(volume)) return;
+      const level = Math.min(1, Math.max(0, volume));
+      await officialPlayerPost('volume', { volume: level });
+      await settleOfficialState();
     },
-    async playTrack(trackId) {
-      await officialPlayerPost('play', officialPlayBody(trackId));
+    async playTrack(trackId, originalId) {
+      if (!trackId) return;
+      await assertOfficialPlayAllowed();
+      await officialPlayerPost('play', officialPlayBody(trackId, originalId));
+      await settleOfficialState();
     },
     subscribeState(callback) {
-      // Official-shell events: root WS /ws on aloud-core (not file-engine /v1/ws).
+      // Commands are request/response. Progress comes from GET /state because
+      // core does not broadcast position. WS still applies if a frame arrives.
+      playerSubscribers += 1;
+      playerStateListeners.add(callback);
       let active = true;
-      void player.getState().then((state) => {
-        if (active) callback(state);
-      });
+      void pullPlayerState()
+        .catch(() => {
+          if (active) {
+            callback(
+              lastPlayerState
+                ? mapOfficialPlayerState(lastPlayerState)
+                : emptyPlaybackState()
+            );
+          }
+        })
+        .finally(() => {
+          if (active) schedulePlayerPoll();
+        });
       const unsub = coreWs.on('official-player.state', (payload) => {
-        lastPlayerState = payload as OfficialPlayerStateDto;
-        callback(mapOfficialPlayerState(lastPlayerState));
+        if (!active || !payload || typeof payload !== 'object') return;
+        emitPlayerState(payload as OfficialPlayerStateDto);
+        schedulePlayerPoll();
       });
       return () => {
         active = false;
+        playerStateListeners.delete(callback);
+        playerSubscribers = Math.max(0, playerSubscribers - 1);
         unsub();
+        if (playerSubscribers === 0) stopPlayerPoll();
       };
     },
   };
@@ -570,6 +800,9 @@ export async function createApiClient(
     async getQueue() {
       try {
         const state = await officialPlayerGet<QueueStateDto>('queue');
+        for (const item of state.items ?? []) {
+          cacheOfficialTrack(item.track);
+        }
         return mapQueueState(state);
       } catch {
         return [];
@@ -668,8 +901,7 @@ export async function createApiClient(
         limit: String(limit),
         offset: '0',
       });
-      const dto = await coreGet<CatalogSearchResponseDto>(
-        core,
+      const dto = await officialCoreGet<CatalogSearchResponseDto>(
         `/v1/catalog/search?${params.toString()}`
       );
       for (const track of dto.tracks) {
@@ -678,7 +910,7 @@ export async function createApiClient(
       return mapCatalogSearch(dto);
     },
     async listPlaylists() {
-      return coreGet<PlaylistListResponseDto>(core, '/v1/catalog/playlists');
+      return officialCoreGet<PlaylistListResponseDto>('/v1/catalog/playlists');
     },
     async getPlaylistTracks(playlistId) {
       const id = playlistId.trim();
@@ -688,8 +920,7 @@ export async function createApiClient(
           message: 'Playlist id is required',
         });
       }
-      const dto = await coreGet<PlaylistTracksResponseDto>(
-        core,
+      const dto = await officialCoreGet<PlaylistTracksResponseDto>(
         `/v1/catalog/playlists/${encodeURIComponent(id)}`
       );
       for (const track of dto.tracks) {
@@ -698,8 +929,7 @@ export async function createApiClient(
       return dto;
     },
     async dailyRecommend() {
-      const dto = await coreGet<DailyRecommendResponseDto>(
-        core,
+      const dto = await officialCoreGet<DailyRecommendResponseDto>(
         '/v1/catalog/daily-recommend'
       );
       for (const track of dto.tracks) {
@@ -715,8 +945,7 @@ export async function createApiClient(
           message: 'Track id is required for lyrics',
         });
       }
-      return coreGet<TrackLyricsResponseDto>(
-        core,
+      return officialCoreGet<TrackLyricsResponseDto>(
         `/v1/catalog/tracks/${encodeURIComponent(id)}/lyrics`
       );
     },
@@ -850,29 +1079,49 @@ export async function createApiClient(
     },
     async handoffToOfficial(trackId, resumePositionMs = 0) {
       const sessionId = await resolvePracticeSessionId();
-      // Wesley file-engine hand-off, then Hayden core official layer (IPC when Tauri).
-      await modulePost(
-        engine,
-        '/v1/playback/hand-off/to-official',
-        'file-engine',
-        {
-          trackId,
-          sessionId,
-          preview: true,
+      // File engine stops its own output first, then core switches the layer.
+      // Core answers 503 + PLAYBACK_HANDOFF_TARGET_NOT_READY when not ready.
+      try {
+        const engineState = await modulePost<FileEngineStateDto>(
+          engine,
+          '/v1/playback/hand-off/to-official',
+          'file-engine',
+          {
+            trackId,
+            sessionId,
+            preview: true,
+          }
+        );
+        lastEngineState = engineState;
+        if (engineState.sessionId) lastSessionId = engineState.sessionId;
+      } catch (error) {
+        if (!(error instanceof ApiRequestError)) throw error;
+        const notReady =
+          error.status === 503 ||
+          error.code === OFFICIAL_PLAYBACK_NOT_READY ||
+          error.code === 'PLAYBACK_SERVICE_UNAVAILABLE' ||
+          error.code === 'PLAYBACK_MPV_FAILED' ||
+          error.message.includes('PLAYBACK_HANDOFF_TARGET_NOT_READY') ||
+          error.message.includes('PLAYBACK_SERVICE_UNAVAILABLE') ||
+          error.message.includes('PLAYBACK_MPV_FAILED');
+        if (notReady) {
+          throw new ApiRequestError(503, {
+            code: OFFICIAL_PLAYBACK_NOT_READY,
+            message:
+              officialShellNotice(error) || OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
+            recoveryAction: 'official-login',
+          });
         }
-      );
-      if (isTauriShell()) {
-        try {
-          await invokeHandoffToOfficial({ trackId, resumePositionMs });
-          return;
-        } catch {
-          // fall through
-        }
+        throw error;
       }
-      await corePost(core, '/v1/playback/hand-off/to-official', {
-        trackId,
-        resumePositionMs,
-      });
+      await preferIpc(
+        () => invokeHandoffToOfficial({ trackId, resumePositionMs }),
+        () =>
+          corePost(core, '/v1/playback/hand-off/to-official', {
+            trackId,
+            resumePositionMs,
+          })
+      );
     },
     subscribeLayer(callback) {
       // Layer events arrive on aloud-core root WS /ws.
@@ -895,6 +1144,15 @@ export async function createApiClient(
         callback(data.message || data.error || null, switching);
       });
     },
+  };
+
+  fileLayerIsActive = async () => {
+    const layer = await playback.getLayer();
+    if (layer.activeLayer === 'file') return true;
+    if (layer.activeLayer === 'official') return false;
+    const engine = lastEngineState ?? (await refreshEngineState());
+    if (!engine) return false;
+    return engine.fileSounding === true || engine.layer === 'file';
   };
 
   const timeMachine: TimeMachineApi = {
@@ -988,6 +1246,15 @@ export async function createApiClient(
           };
         }
 
+        if (await fileLayerIsActive()) {
+          return {
+            queue: [],
+            canPlay: false,
+            code: LAYER_CONFLICT,
+            reason: LAYER_CONFLICT_NEXT_STEP,
+          };
+        }
+
         await queue.clearQueue();
         for (const item of dto.queue) {
           const encryptedId = item.encryptedId;
@@ -1008,13 +1275,22 @@ export async function createApiClient(
             track as unknown as Record<string, unknown>
           );
         }
-        const first = dto.queue.find((q) => q.encryptedId)?.encryptedId;
-        if (first) {
-          await officialPlayerPost('play', officialPlayBody(first));
+        const firstItem = dto.queue.find((q) => q.encryptedId);
+        if (firstItem?.encryptedId) {
+          await player.playTrack(firstItem.encryptedId, firstItem.originalId);
         }
         const built = await queue.getQueue();
         return { queue: built, canPlay: true };
       } catch (error) {
+        const notice = officialShellNotice(error);
+        if (notice && error instanceof ApiRequestError) {
+          return {
+            queue: [],
+            canPlay: false,
+            code: error.code,
+            reason: notice,
+          };
+        }
         if (error instanceof ApiRequestError) {
           if (
             error.code === NO_OFFICIAL_PLAYABLE ||
@@ -1092,7 +1368,7 @@ export async function createApiClient(
             '对照里还没有可在干净壳播放的官方 ID。等 listen 账本补齐后再切换，不走非官方检索。',
         });
       }
-      await officialPlayerPost('play', officialPlayBody(encryptedId));
+      await player.playTrack(encryptedId);
     },
     async previewVersion(versionId) {
       const encryptedId = await resolveEncryptedId(versionId);
@@ -1103,9 +1379,10 @@ export async function createApiClient(
             '这个版本还不能试听：listen 未提供官方 ID。不绕开走非官方接口。',
         });
       }
-      // Wesley handoff path, then Hayden official shell play.
+      // Leave the file layer first, then official play. A 503 from to-official
+      // must not start sound on top of the file layer.
       await playback.handoffToOfficial(encryptedId);
-      await officialPlayerPost('play', officialPlayBody(encryptedId));
+      await player.playTrack(encryptedId);
     },
     async loadVersionToDeck(versionId, deck) {
       let fileId: string | null = null;

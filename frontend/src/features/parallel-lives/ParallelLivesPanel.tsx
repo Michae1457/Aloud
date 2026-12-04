@@ -6,6 +6,7 @@ import {
   getApiClient,
   ApiRequestError,
   STREAM_REJECTED_NEXT_STEP,
+  officialShellFeedback,
 } from '@/api';
 import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
@@ -24,6 +25,7 @@ export function ParallelLivesPanel() {
   const currentView = useAppStore((s) => s.currentView);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
+  const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const currentTrack = usePlaybackStore((s) => s.state.currentTrack);
   const deckA = useDecksStore((s) => s.deckA);
@@ -107,12 +109,12 @@ export function ParallelLivesPanel() {
       // Playback goes through Hayden shell; version list stays /v1/listen only.
       await api.parallelLives.switchToVersion(version.id);
     } catch (error) {
-      if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-        // Missing field → omit action feedback that invents versions; soft fail only.
-        setHint('切换失败。');
-      } else {
-        setHint('切换失败。');
+      const feedback = officialShellFeedback(error);
+      if (feedback) {
+        setPlayerNotice(feedback.message, feedback.action ?? null);
+        return;
       }
+      setHint('切换失败。');
     }
   };
 
@@ -135,8 +137,9 @@ export function ParallelLivesPanel() {
       try {
         await api.parallelLives.previewVersion(confirmingPreview.id);
       } catch (error) {
-        if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-          setHint('试听失败。');
+        const feedback = officialShellFeedback(error);
+        if (feedback) {
+          setPlayerNotice(feedback.message, feedback.action ?? null);
         } else {
           setHint('试听失败。');
         }

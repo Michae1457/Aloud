@@ -7,6 +7,7 @@ import {
   CATALOG_SEARCH_NEXT_STEP,
   CATALOG_SEARCH_PENDING,
   STREAM_REJECTED_NEXT_STEP,
+  officialShellFeedback,
 } from '@/api';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
@@ -26,6 +27,7 @@ export function QuietRoomView() {
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
+  const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
@@ -71,8 +73,19 @@ export function QuietRoomView() {
   }, []);
 
   const handlePlayTrack = async (track: Track) => {
-    const api = getApiClient();
-    await api.player.playTrack(track.id);
+    setPlayerNotice(null);
+    try {
+      await getApiClient().player.playTrack(track.id, track.sourceId);
+    } catch (error) {
+      const feedback = officialShellFeedback(error);
+      setPlayerNotice(
+        feedback?.message ??
+          (error instanceof ApiRequestError && error.code === 'UNREACHABLE'
+            ? '连不上本机播放服务。确认应用已启动后再试一次。'
+            : '这首没有开始播放。再试一次。'),
+        feedback?.action ?? null
+      );
+    }
   };
 
   const handleAddToQueue = async (track: Track) => {

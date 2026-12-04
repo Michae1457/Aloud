@@ -6,11 +6,6 @@ export const STREAM_NOT_ALLOWED_IN_FILE_ENGINE = 'STREAM_NOT_ALLOWED_IN_FILE_ENG
 export const STREAM_REJECTED_NEXT_STEP =
   '文件引擎只接受你自己的本地或已挂载文件，不接收流媒体。请添加用户拥有的文件后再上盘。';
 
-/** Hayden: seek still depends on a user console check — typed gap, do not call. */
-export const OFFICIAL_SEEK_PENDING = 'OFFICIAL_SEEK_PENDING';
-export const OFFICIAL_SEEK_NEXT_STEP =
-  '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 /v1/official-player/seek。';
-
 /** Hayden: catalog search still depends on a user console check — typed gap. */
 export const CATALOG_SEARCH_PENDING = 'CATALOG_SEARCH_PENDING';
 export const CATALOG_SEARCH_NEXT_STEP =
@@ -20,6 +15,151 @@ export const CATALOG_SEARCH_NEXT_STEP =
 export const OFFICIAL_IMPORT_PENDING = 'OFFICIAL_IMPORT_PENDING';
 export const OFFICIAL_IMPORT_NEXT_STEP =
   '官方听歌记录导入仍待目录确认。前端不硬接 POST /v1/listen/official-import；本机账本与 Time Machine 仍可用。';
+
+/** Official play refused while the file layer is active. Two layers must not stack. */
+export const LAYER_CONFLICT = 'LAYER_CONFLICT';
+export const LAYER_CONFLICT_NEXT_STEP =
+  '文件层正在播放。先停掉 After Hours，再在干净壳里听。';
+
+/**
+ * Official target not ready (login, credentials, keychain, or the official player).
+ * One on-canvas line plus the next step — no dialog, no process names.
+ */
+export const OFFICIAL_PLAYBACK_NOT_READY = 'PLAYBACK_HANDOFF_TARGET_NOT_READY';
+export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP = '干净壳还没准备好。请再试一次。';
+
+/** Auth is missing or no longer valid. The bar offers 「重新登录」, not a dialog. */
+export const LOGIN_EXPIRED_NOTICE = '登录已失效，重新登录后再用干净壳。';
+
+/** Exact quota sentence from the engineering plan. Further official requests stop. */
+export const QUOTA_EXCEEDED_NOTICE = '额度用完，稍后再试，或改听已导入的文件。';
+
+export const OFFICIAL_ORIGINAL_ID_NEXT_STEP =
+  '这首还没有官方曲目编号，暂时不能在干净壳播放。';
+
+const NOT_READY_CODES = new Set([
+  'PLAYBACK_HANDOFF_TARGET_NOT_READY',
+  'PLAYBACK_SERVICE_UNAVAILABLE',
+  'PLAYBACK_MPV_FAILED',
+  'LAYER_OFFICIAL_ENGINE_UNAVAILABLE',
+]);
+
+const REL_LOGIN_CODES = new Set([
+  'UNAUTHENTICATED',
+  'AUTH_SESSION_EXPIRED',
+  'AUTH_NOT_LOGGED_IN',
+  'AUTH_CREDENTIALS_MISSING',
+  'AUTH_CREDENTIALS_INVALID',
+]);
+
+/** Map aloud-core error codes onto the HTTP status the API actually uses. */
+export function statusForErrorCode(code: string | undefined): number | undefined {
+  switch (code) {
+    case 'LAYER_CONFLICT':
+    case 'PLAYBACK_HANDOFF_IN_PROGRESS':
+      return 409;
+    case 'PLAYBACK_HANDOFF_TARGET_NOT_READY':
+    case 'PLAYBACK_SERVICE_UNAVAILABLE':
+    case 'PLAYBACK_MPV_FAILED':
+    case 'LAYER_OFFICIAL_ENGINE_UNAVAILABLE':
+    case 'LAYER_FILE_ENGINE_UNAVAILABLE':
+    case 'PLAYBACK_HANDOFF_NO_LOCAL_FILE':
+      return 503;
+    case 'PLAYBACK_NO_SESSION':
+      return 404;
+    case 'PLAYBACK_SEEK_UNSUPPORTED':
+      return 501;
+    case 'QUOTA_EXCEEDED':
+      return 403;
+    case 'UNAUTHENTICATED':
+    case 'AUTH_NOT_LOGGED_IN':
+    case 'AUTH_CREDENTIALS_MISSING':
+    case 'AUTH_CREDENTIALS_INVALID':
+    case 'AUTH_SESSION_EXPIRED':
+      return 401;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Status for a core envelope when the transport dropped the HTTP code
+ * (desktop IPC returns the JSON body either way).
+ */
+export function coreEnvelopeStatus(body: unknown, fallback = 200): number {
+  if (!body || typeof body !== 'object') return fallback;
+  const envelope = body as {
+    success?: boolean;
+    error?: { code?: string };
+  };
+  if (envelope.success === false || envelope.error) {
+    return (
+      statusForErrorCode(envelope.error?.code) ??
+      (fallback >= 400 ? fallback : 409)
+    );
+  }
+  return fallback;
+}
+
+export type OfficialShellFeedback = {
+  message: string;
+  /** Opens Settings official login. Not a dialog. */
+  action?: 'relogin';
+};
+
+function isQuotaFailure(code: string, message: string): boolean {
+  const blob = `${code}\n${message}`;
+  const lower = blob.toLowerCase();
+  return (
+    code === 'QUOTA_EXCEEDED' ||
+    blob.includes('QUOTA_EXCEEDED') ||
+    message.includes('请求总量超限') ||
+    message.includes(QUOTA_EXCEEDED_NOTICE) ||
+    lower.includes('quota exceeded')
+  );
+}
+
+function needsRelogin(code: string, message: string): boolean {
+  if (REL_LOGIN_CODES.has(code)) return true;
+  const blob = `${code}\n${message}`;
+  for (const authCode of REL_LOGIN_CODES) {
+    if (blob.includes(authCode)) return true;
+  }
+  return /session expired/i.test(message) || message.includes(LOGIN_EXPIRED_NOTICE);
+}
+
+/**
+ * One-line player-bar copy for official shell failures.
+ * Returns null when the error is not one of the official-playback cases.
+ */
+export function officialShellFeedback(error: unknown): OfficialShellFeedback | null {
+  if (!(error instanceof ApiRequestError)) return null;
+  const blob = `${error.code}\n${error.message}`;
+  if (error.code === LAYER_CONFLICT || blob.includes('LAYER_CONFLICT')) {
+    return { message: LAYER_CONFLICT_NEXT_STEP };
+  }
+  if (isQuotaFailure(error.code, error.message)) {
+    return { message: QUOTA_EXCEEDED_NOTICE };
+  }
+  if (blob.includes('originalId is required')) {
+    return { message: OFFICIAL_ORIGINAL_ID_NEXT_STEP };
+  }
+  if (needsRelogin(error.code, error.message)) {
+    return { message: LOGIN_EXPIRED_NOTICE, action: 'relogin' };
+  }
+  if (
+    error.status === 503 ||
+    NOT_READY_CODES.has(error.code) ||
+    [...NOT_READY_CODES].some((code) => blob.includes(code))
+  ) {
+    return { message: OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP };
+  }
+  return null;
+}
+
+export function officialShellNotice(error: unknown): string | null {
+  return officialShellFeedback(error)?.message ?? null;
+}
 
 /** Nolan play-taste: no track that can enter the official shell. */
 export const NO_OFFICIAL_PLAYABLE = 'NO_OFFICIAL_PLAYABLE';
@@ -78,8 +218,10 @@ export function unwrapCore<T>(body: unknown, status: number): T {
     error?: { code?: string; message?: string; recoveryHint?: string };
   };
   if (envelope.success === false || envelope.error) {
-    throw new ApiRequestError(status, {
-      code: envelope.error?.code || 'CORE_ERROR',
+    const code = envelope.error?.code || 'CORE_ERROR';
+    const mapped = statusForErrorCode(code);
+    throw new ApiRequestError(status >= 400 ? status : mapped ?? status, {
+      code,
       message: envelope.error?.message || 'aloud-core 请求失败',
       recoveryAction: envelope.error?.recoveryHint,
     });

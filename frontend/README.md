@@ -34,14 +34,16 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Official NetEase streams stay on `/v1/official-player/*` — never HTMLAudio / Web Audio against unofficial URLs, never sent into the file engine.
 - Full dual-deck only via `/v1/engine/decks/:deck/load` with `fileId` (user-owned local / mounted-cloud assets).
 - `PlaybackRouter` mounts either `OfficialPlayerBar` or `FileEngineBar`, never both.
-- Commands are request-response; progress/state is subscribed on **two separate sockets** (Wesley confirmed — do not collapse): Hayden core root `/ws`, Wesley file-engine `/v1/ws` (+ `/v1/engine/state`).
-- Official catalog search / playlists / daily-recommend / lyrics are live via `/v1/catalog/*`. Official seek uses `ncm-cli seek` (listed in `ncm-cli commands`). No Quiet Room UI for these surfaces yet — thin client helpers only.
+- Commands are request-response. Official progress is `GET /v1/official-player/state` (polled while a session is playing or paused). Core root `/ws` still applies `official-player.state` when a frame arrives. File-engine progress stays on its own `/v1/ws` (+ `/v1/engine/state`). Do not collapse the two sockets.
+- `POST /v1/official-player/play` sends `originalId` when the client already has it. Desktop IPC is preferred; otherwise HTTP.
+- 503 not-ready and `LAYER_CONFLICT` stay on the canvas (one line and the next step). Official play is not started while the file layer is active.
+- The official player bar calls `seek`, `previous`, and `next` on `/v1/official-player`. Catalog search, playlists, daily-recommend, and lyrics stay thin client helpers with no new Quiet Room UI. `POST /v1/listen/official-import` stays unwired.
 
 ## Key `/v1` surfaces used
 
 ### Hayden (`aloud-core`) — clean shell
-- Official player (confirmed): `play` / `pause` / `resume` / `stop` / `seek` / `volume` / `next` / `previous` + `state` / `queue` (GET|POST|DELETE, add/clear)
-- Catalog: `GET /v1/catalog/search?q=`, `GET /v1/catalog/tracks/:officialId` (+ `/lyrics`), `GET /v1/catalog/playlists`, `GET /v1/catalog/playlists/:id`, `GET /v1/catalog/daily-recommend`
+- Official player: `play` / `pause` / `resume` / `stop` / `seek` / `volume` / `next` / `previous` + `state` (progress poll) / `queue` (GET|POST|DELETE, add/clear/replace)
+- Catalog helpers (no new Quiet Room UI in the playback PR): `GET /v1/catalog/search?q=`, `GET /v1/catalog/tracks/:officialId` (+ `/lyrics`), `GET /v1/catalog/playlists`, `GET /v1/catalog/playlists/:id`, `GET /v1/catalog/daily-recommend`
 - Library import/assets/resolve/matches; playback layer + hand-off
 - Official-shell events: **root** `WS /ws` (not Wesley’s `/v1/ws` — different socket)
 - Desktop IPC (Hayden PR #7): `get_core_url`, `playback_layer`, `handoff_to_*`, `official_player` — frontend prefers these when Tauri is present; does not rewrite `src-tauri`

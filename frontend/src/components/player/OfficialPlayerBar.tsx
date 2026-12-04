@@ -1,15 +1,17 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
-import { getApiClient } from '@/api';
+import { ApiRequestError, getApiClient, officialShellFeedback } from '@/api';
+import { Fader } from '@/features/after-hours/components/Fader';
 import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { formatPlaybackTime } from '@/lib/formatTime';
+import { PlayerBarNotice } from './PlayerBarNotice';
 import { Waveform } from './Waveform';
 
 type ScrobbleSession = {
@@ -25,12 +27,25 @@ export function OfficialPlayerBar() {
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
-  const engineSwitchHint = useAppStore((s) => s.engineSwitchHint);
+  const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
   const scrobbleRef = useRef<ScrobbleSession | null>(null);
 
   const hasAfterHoursSession = Boolean(deckA.track || deckB.track);
+
+  const runOfficial = async (action: () => Promise<void>) => {
+    setPlayerNotice(null);
+    try {
+      await action();
+    } catch (error) {
+      const feedback = officialShellFeedback(error);
+      setPlayerNotice(
+        feedback?.message ?? commandNotice(error),
+        feedback?.action ?? null
+      );
+    }
+  };
 
   useEffect(() => {
     const api = getApiClient();
@@ -79,40 +94,26 @@ export function OfficialPlayerBar() {
     }
   }, [state.isPlaying, state.currentTrack]);
 
-  const handlePlayPause = async () => {
-    const api = getApiClient();
-    if (state.isPlaying) {
-      await api.player.pause();
-    } else {
-      await api.player.play();
-    }
-  };
+  const handlePlayPause = () =>
+    runOfficial(async () => {
+      const api = getApiClient();
+      if (state.isPlaying) {
+        await api.player.pause();
+      } else {
+        await api.player.play();
+      }
+    });
 
-  const handleSeek = async (_position: number) => {
-    // Hayden: do not call /v1/official-player/seek (console check pending).
-    void _position;
-    const { setEngineSwitching } = useAppStore.getState();
-    setEngineSwitching(
-      false,
-      '干净壳精确跳转仍待官方控制台核对。先按讲解听，不调用 seek。'
-    );
-    setTimeout(() => setEngineSwitching(false, null), 2400);
-  };
+  const handleVolume = (volume: number) =>
+    runOfficial(() => getApiClient().player.setVolume(volume));
 
-  const handlePrev = async () => {
-    // Restart current track via play (confirmed), not seek.
-    if (!state.currentTrack) return;
-    const api = getApiClient();
-    await api.player.playTrack(state.currentTrack.id);
-  };
+  const handleSeek = (position: number) =>
+    runOfficial(() => getApiClient().player.seek(position));
 
-  const handleNext = async () => {
-    const api = getApiClient();
-    const queue = await api.queue.getQueue();
-    if (queue.length > 0) {
-      await api.player.playTrack(queue[0].track.id);
-    }
-  };
+  const handlePrev = () =>
+    runOfficial(() => getApiClient().player.previous());
+
+  const handleNext = () => runOfficial(() => getApiClient().player.next());
 
   const handlePutOnDeckA = async () => {
     if (!state.currentTrack) return;
@@ -128,7 +129,12 @@ export function OfficialPlayerBar() {
       await api.fileEngine.loadToDeck('A', assetId, true);
       setActiveEngine('file');
       setCurrentView('after-hours');
-    } catch {
+    } catch (error) {
+      const feedback = officialShellFeedback(error);
+      if (feedback) {
+        setPlayerNotice(feedback.message, feedback.action ?? null);
+        return;
+      }
       openTeachStructure(state.currentTrack);
     }
   };
@@ -148,11 +154,7 @@ export function OfficialPlayerBar() {
   if (!state.currentTrack) {
     return (
       <div className="bg-bg-elevated border-t border-border-subtle">
-        {engineSwitchHint && (
-          <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
-            {engineSwitchHint}
-          </div>
-        )}
+        <PlayerBarNotice />
         <div className="h-20 flex items-center justify-center">
           <span className="text-text-muted text-sm">选择一首歌开始播放</span>
         </div>
@@ -164,12 +166,7 @@ export function OfficialPlayerBar() {
 
   return (
     <div className="bg-bg-elevated border-t border-border-subtle">
-      {engineSwitchHint && (
-        <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
-          {engineSwitchHint}
-        </div>
-      )}
-
+      <PlayerBarNotice />
       <div className="h-20 flex items-center px-4 gap-4">
         <div className="flex items-center gap-3 w-64 flex-shrink-0">
           <Cover
@@ -236,6 +233,7 @@ export function OfficialPlayerBar() {
         </div>
 
         <div className="flex items-center gap-2 flex-shrink-0">
+          <VolumeControl volume={state.volume} onVolume={(v) => void handleVolume(v)} />
           <Button
             variant="ghost"
             size="sm"
@@ -267,6 +265,44 @@ export function OfficialPlayerBar() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function commandNotice(error: unknown): string {
+  if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
+    return '连不上本机播放服务。确认应用已启动后再试一次。';
+  }
+  return '播放没有开始。再试一次。';
+}
+
+function VolumeControl({
+  volume,
+  onVolume,
+}: {
+  volume: number;
+  onVolume: (volume: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shown = draft ?? Math.min(1, Math.max(0, volume || 0));
+
+  return (
+    <div className="flex items-center gap-1.5 text-text-secondary" role="group" aria-label="音量">
+      <span className="text-xs">音量</span>
+      <Fader
+        orientation="horizontal"
+        value={shown}
+        min={0}
+        max={1}
+        width={16}
+        height={84}
+        onChange={(next) => {
+          setDraft(next);
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(() => onVolume(next), 120);
+        }}
+      />
     </div>
   );
 }
