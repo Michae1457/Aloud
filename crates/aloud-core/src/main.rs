@@ -8,6 +8,7 @@
 //! - ALOUD_MPV_PATH: Path to mpv binary
 //! - ALOUD_CORS_ENABLED: Enable CORS (default: true)
 //! - ALOUD_LOG_LEVEL: Log level (default: info)
+//! - ALOUD_NOLAN_BASE: Nolan listen base URL (default: http://127.0.0.1:8787)
 
 use aloud_core::{Config, Server};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};

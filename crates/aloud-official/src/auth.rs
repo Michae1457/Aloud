@@ -1,22 +1,25 @@
-//! Authentication service for NetEase Cloud Music Open Platform.
+//! Authentication service for NetEase Cloud Music via official `ncm-cli`.
 //!
-//! Implements QR code login flow via official Open Platform API.
-//! Tokens are stored securely in OS keychain.
+//! QR login is started with `ncm-cli login --background --output json`.
+//! Status / wait / logout mirror that same official session.
+//! Tokens stay in the OS keychain / ncm-cli credential store — never in logs or UI payloads.
 
 use crate::credentials::CredentialStore;
-use aloud_types::{AuthError, AuthStatus, AuthTokens, LoginState, UserInfo};
-use chrono::{Duration, Utc};
+use crate::ncm_cli::{LoginCheck, NcmCli};
+use aloud_types::{AuthError, AuthStatus, LoginState, UserInfo};
+use chrono::Utc;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{debug, error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
-/// QR login session state.
+/// QR login session state (Aloud-side tracking of an in-flight ncm-cli login).
 #[derive(Debug, Clone)]
 pub struct QrLoginSession {
     pub id: Uuid,
     pub qr_key: String,
     pub qr_data_url: String,
+    pub login_url: Option<String>,
     pub expires_at: chrono::DateTime<Utc>,
     pub state: QrSessionState,
 }
@@ -33,6 +36,7 @@ pub enum QrSessionState {
 /// Authentication service.
 pub struct AuthService {
     credentials: Arc<CredentialStore>,
+    cli: RwLock<Option<NcmCli>>,
     current_session: RwLock<Option<QrLoginSession>>,
     user_info: RwLock<Option<UserInfo>>,
 }
@@ -42,32 +46,71 @@ impl AuthService {
     pub fn new(credentials: Arc<CredentialStore>) -> Self {
         Self {
             credentials,
+            cli: RwLock::new(None),
             current_session: RwLock::new(None),
             user_info: RwLock::new(None),
         }
     }
 
-    /// Get current authentication status.
-    pub async fn status(&self) -> AuthStatus {
-        let credentials_configured = self.credentials.has_app_credentials();
+    /// Attach a discovered ncm-cli (called during official service start).
+    pub async fn set_cli(&self, cli: NcmCli) {
+        *self.cli.write().await = Some(cli);
+    }
 
-        match self.credentials.get_user_tokens() {
-            Ok(tokens) => {
-                let user = self.user_info.read().await.clone();
+    async fn require_cli(&self) -> Result<NcmCli, AuthError> {
+        self.cli.read().await.clone().ok_or_else(|| {
+            AuthError::RefreshFailed(
+                "ncm-cli unavailable — install @music163/ncm-cli@0.1.7".to_string(),
+            )
+        })
+    }
+
+    /// Get current authentication status (reflects real ncm-cli login state).
+    pub async fn status(&self) -> AuthStatus {
+        let credentials_configured =
+            self.credentials.keychain_available() && self.credentials.has_app_credentials();
+
+        if !credentials_configured {
+            return AuthStatus {
+                logged_in: false,
+                user: None,
+                expires_at: None,
+                credentials_configured: false,
+            };
+        }
+
+        let cli = match self.cli.read().await.clone() {
+            Some(c) => c,
+            None => {
+                return AuthStatus {
+                    logged_in: false,
+                    user: None,
+                    expires_at: None,
+                    credentials_configured,
+                };
+            }
+        };
+
+        match cli.login_check().await {
+            Ok(LoginCheck::LoggedIn { user }) => {
+                if let Some(ref u) = user {
+                    *self.user_info.write().await = Some(u.clone());
+                }
+                let cached = self.user_info.read().await.clone();
                 AuthStatus {
                     logged_in: true,
-                    user,
-                    expires_at: Some(tokens.access_expires_at),
+                    user: user.or(cached),
+                    expires_at: None,
                     credentials_configured,
                 }
             }
-            Err(AuthError::SessionExpired) => AuthStatus {
+            Ok(LoginCheck::Expired { .. }) => AuthStatus {
                 logged_in: false,
                 user: None,
                 expires_at: None,
                 credentials_configured,
             },
-            Err(_) => AuthStatus {
+            Ok(_) | Err(_) => AuthStatus {
                 logged_in: false,
                 user: None,
                 expires_at: None,
@@ -76,68 +119,109 @@ impl AuthService {
         }
     }
 
-    /// Start QR login flow.
-    ///
-    /// Returns the initial login state with QR code data.
-    /// Requires app credentials to be configured.
+    /// Start official QR login via ncm-cli.
     pub async fn start_login(&self) -> Result<LoginState, AuthError> {
+        if !self.credentials.keychain_available() {
+            return Err(AuthError::CredentialsMissing);
+        }
         if !self.credentials.has_app_credentials() {
             return Err(AuthError::CredentialsMissing);
         }
 
-        let session_id = Uuid::new_v4();
-        let qr_key = format!("aloud_qr_{}", session_id);
-        let expires_at = Utc::now() + Duration::minutes(5);
+        let cli = self.require_cli().await?;
 
-        let qr_data_url = self.generate_qr_code_placeholder(&qr_key).await?;
+        // Ensure ncm-cli has credentials without putting PrivateKey on argv.
+        let creds = self.credentials.get_app_credentials()?;
+        cli.sync_app_credentials(&creds.app_id, &creds.private_key)?;
+
+        let qr = cli.start_background_login().await?;
+        let session_id = Uuid::new_v4();
 
         let session = QrLoginSession {
             id: session_id,
-            qr_key: qr_key.clone(),
-            qr_data_url: qr_data_url.clone(),
-            expires_at,
+            qr_key: qr.qr_key.clone(),
+            qr_data_url: qr.qr_data_url.clone(),
+            login_url: qr.login_url.clone(),
+            expires_at: qr.expires_at,
             state: QrSessionState::Pending,
         };
-
         *self.current_session.write().await = Some(session);
 
-        info!("Started QR login session: {}", session_id);
+        info!("Started official ncm-cli QR login session: {}", session_id);
 
         Ok(LoginState::QrPending {
-            qr_data_url,
-            qr_key,
-            expires_at,
+            qr_data_url: qr.qr_data_url,
+            qr_key: qr.qr_key,
+            expires_at: qr.expires_at,
+            login_url: qr.login_url,
         })
     }
 
-    /// Poll login status.
-    ///
-    /// Returns current login state. Should be called periodically
-    /// while state is QrPending or QrScanned.
+    /// Poll login status against the live ncm-cli session.
     pub async fn wait_login(&self) -> Result<LoginState, AuthError> {
-        let mut session = self.current_session.write().await;
+        let mut session_guard = self.current_session.write().await;
+        let session = session_guard.as_mut().ok_or(AuthError::NotLoggedIn)?;
 
-        let s = session.as_mut().ok_or(AuthError::NotLoggedIn)?;
-
-        if Utc::now() > s.expires_at {
-            s.state = QrSessionState::Expired;
+        if Utc::now() > session.expires_at {
+            session.state = QrSessionState::Expired;
             return Err(AuthError::QrExpired);
         }
 
-        match s.state {
-            QrSessionState::Pending => {
-                Ok(LoginState::QrPending {
-                    qr_data_url: s.qr_data_url.clone(),
-                    qr_key: s.qr_key.clone(),
-                    expires_at: s.expires_at,
+        if session.state == QrSessionState::Cancelled {
+            return Err(AuthError::LoginCancelled);
+        }
+
+        let qr_data_url = session.qr_data_url.clone();
+        let qr_key = session.qr_key.clone();
+        let expires_at = session.expires_at;
+        let login_url = session.login_url.clone();
+        drop(session_guard);
+
+        let cli = self.require_cli().await?;
+        match cli.login_check().await? {
+            LoginCheck::LoggedIn { user } => {
+                if let Some(ref u) = user {
+                    *self.user_info.write().await = Some(u.clone());
+                }
+                if let Some(s) = self.current_session.write().await.as_mut() {
+                    s.state = QrSessionState::Confirmed;
+                }
+                let user = user.or_else(|| {
+                    // Minimal placeholder if CLI omitted profile fields.
+                    Some(UserInfo {
+                        user_id: 0,
+                        nickname: "netease".into(),
+                        avatar_url: None,
+                        vip_type: 0,
+                    })
+                });
+                Ok(LoginState::Success {
+                    user: user.expect("user placeholder"),
                 })
             }
-            QrSessionState::Scanned => Ok(LoginState::QrScanned { avatar_url: None }),
-            QrSessionState::Confirmed => {
-                Err(AuthError::NotLoggedIn)
+            LoginCheck::Expired { .. } => {
+                if let Some(s) = self.current_session.write().await.as_mut() {
+                    s.state = QrSessionState::Expired;
+                }
+                Err(AuthError::QrExpired)
             }
-            QrSessionState::Expired => Err(AuthError::QrExpired),
-            QrSessionState::Cancelled => Err(AuthError::LoginCancelled),
+            LoginCheck::Pending { .. } | LoginCheck::NotLoggedIn { .. } => {
+                Ok(LoginState::QrPending {
+                    qr_data_url,
+                    qr_key,
+                    expires_at,
+                    login_url,
+                })
+            }
+            LoginCheck::Error { message } => {
+                warn!("ncm-cli login --check error: {}", message);
+                Ok(LoginState::QrPending {
+                    qr_data_url,
+                    qr_key,
+                    expires_at,
+                    login_url,
+                })
+            }
         }
     }
 
@@ -152,62 +236,38 @@ impl AuthService {
         Ok(())
     }
 
-    /// Log out current user.
+    /// Log out the official ncm-cli session (and clear any Aloud-side token cache).
     pub async fn logout(&self) -> Result<(), AuthError> {
-        self.credentials.clear_user_tokens()?;
+        if let Some(cli) = self.cli.read().await.clone() {
+            cli.logout().await?;
+        }
+        let _ = self.credentials.clear_user_tokens();
         *self.user_info.write().await = None;
         *self.current_session.write().await = None;
-        info!("User logged out");
+        info!("User logged out (official ncm-cli session)");
         Ok(())
     }
 
-    /// Refresh access token using refresh token.
+    /// Refresh is owned by ncm-cli 0.1.7 (`login --check` renews). Surface that here.
     pub async fn refresh_token(&self) -> Result<(), AuthError> {
-        let tokens = self.credentials.get_user_tokens()?;
-
-        if tokens.refresh_expires_at < Utc::now() {
-            return Err(AuthError::SessionExpired);
+        let cli = self.require_cli().await?;
+        match cli.login_check().await? {
+            LoginCheck::LoggedIn { user } => {
+                if let Some(u) = user {
+                    *self.user_info.write().await = Some(u);
+                }
+                Ok(())
+            }
+            LoginCheck::Expired { .. } => Err(AuthError::SessionExpired),
+            other => Err(AuthError::RefreshFailed(format!(
+                "ncm-cli session not refreshable: {other:?}"
+            ))),
         }
-
-        warn!("Token refresh not implemented - requires official API integration");
-        Err(AuthError::RefreshFailed(
-            "Token refresh requires official API credentials".to_string(),
-        ))
     }
 
     /// Set user info (called after successful login).
     pub async fn set_user_info(&self, user: UserInfo) {
         *self.user_info.write().await = Some(user);
-    }
-
-    /// Store tokens after successful login.
-    pub async fn store_tokens(&self, tokens: AuthTokens) -> Result<(), AuthError> {
-        self.credentials.set_user_tokens(&tokens)
-    }
-
-    async fn generate_qr_code_placeholder(&self, _qr_key: &str) -> Result<String, AuthError> {
-        Ok("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0iI2YwZjBmMCIvPjx0ZXh0IHg9IjEwMCIgeT0iMTAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkeT0iLjNlbSIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiM2NjYiPk5vIEFwcElEPC90ZXh0Pjwvc3ZnPg==".to_string())
-    }
-
-    /// Simulate a completed login (for testing without real credentials).
-    #[cfg(test)]
-    pub async fn mock_complete_login(&self, user: UserInfo) -> Result<(), AuthError> {
-        let tokens = AuthTokens {
-            access_token: "mock_access_token".to_string(),
-            refresh_token: "mock_refresh_token".to_string(),
-            access_expires_at: Utc::now() + Duration::hours(2),
-            refresh_expires_at: Utc::now() + Duration::days(30),
-            user_id: user.user_id,
-        };
-
-        self.credentials.set_user_tokens(&tokens)?;
-        self.set_user_info(user).await;
-
-        if let Some(session) = self.current_session.write().await.as_mut() {
-            session.state = QrSessionState::Confirmed;
-        }
-
-        Ok(())
     }
 }
 
@@ -232,6 +292,7 @@ mod tests {
     #[tokio::test]
     async fn test_start_login_without_credentials() {
         let service = create_test_service();
+        let _ = service.credentials.probe_at_startup();
         let result = service.start_login().await;
 
         assert!(matches!(result, Err(AuthError::CredentialsMissing)));

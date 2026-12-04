@@ -7,6 +7,7 @@ pub mod library;
 pub mod official_player;
 pub mod playback;
 pub mod platform;
+pub mod response;
 
 use axum::{
     routing::{get, post},

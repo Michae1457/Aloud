@@ -136,16 +136,11 @@ impl HandoffManager {
                 *self.current.write().await = None;
                 Ok(response)
             }
-            Err((ctx, e)) => {
-                let response = HandoffResponse {
-                    success: false,
-                    state: HandoffState::Failed,
-                    from_layer: ctx.from_layer,
-                    to_layer: ctx.to_layer,
-                    error: Some(e.to_string()),
-                };
+            Err((_ctx, e)) => {
                 *self.current.write().await = None;
-                Ok(response)
+                // Return Err so HTTP handlers can emit non-2xx. Do not wrap
+                // failures as Ok(success:false) — peers treated that as success.
+                Err(e)
             }
         }
     }
@@ -206,16 +201,9 @@ impl HandoffManager {
                 *self.current.write().await = None;
                 Ok(response)
             }
-            Err((ctx, e)) => {
-                let response = HandoffResponse {
-                    success: false,
-                    state: HandoffState::Failed,
-                    from_layer: ctx.from_layer,
-                    to_layer: ctx.to_layer,
-                    error: Some(e.to_string()),
-                };
+            Err((_ctx, e)) => {
                 *self.current.write().await = None;
-                Ok(response)
+                Err(e)
             }
         }
     }
@@ -357,6 +345,21 @@ mod tests {
         assert!(response.success);
         assert_eq!(response.state, HandoffState::Complete);
         assert_eq!(response.to_layer, PlaybackLayer::Official);
+    }
+
+    #[tokio::test]
+    async fn test_handoff_to_official_unavailable_is_err() {
+        let (_, _, manager) = setup();
+        // Official layer not marked available → Err (not Ok(success:false)).
+        let request = HandoffToOfficialRequest {
+            track_id: "test_track".to_string(),
+            resume_position_ms: 0,
+        };
+        let result = manager.handoff_to_official(request).await;
+        assert!(matches!(
+            result,
+            Err(PlaybackError::HandoffTargetNotReady(_))
+        ));
     }
 
     #[tokio::test]

@@ -1,19 +1,20 @@
-//! Official service - unified access to NetEase Open Platform features.
+//! Official service - unified access to NetEase features via ncm-cli.
 //!
-//! This module provides catalog search, track info, and playback coordination.
-//! All features require official AppID credentials.
+//! Catalog search / seek / official-import stay unconnected in this PR.
+//! Login is wired through ncm-cli; official play stays unwired until PM
+//! confirms headless mpv (no window / no Dock icon).
 
 use crate::auth::AuthService;
-use crate::credentials::CredentialStore;
+use crate::credentials::{CredentialStore, KeychainProbeResult};
 use crate::mpv::MpvManager;
+use crate::ncm_cli::NcmCli;
 use crate::player::OfficialPlayer;
 use aloud_types::{
-    ApiError, AuthError, CatalogError, CatalogSearchResponse, ErrorCode, OfficialTrack,
-    QuotaStatus, TrackId,
+    ApiError, CatalogSearchResponse, ErrorCode, OfficialTrack, QuotaStatus,
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{debug, error, info, warn};
+use tracing::{info, warn};
 
 /// Official service configuration.
 #[derive(Debug, Clone)]
@@ -39,8 +40,11 @@ pub struct OfficialService {
     pub player: Arc<OfficialPlayer>,
     pub credentials: Arc<CredentialStore>,
     mpv: Arc<MpvManager>,
+    cli: RwLock<Option<NcmCli>>,
     config: OfficialServiceConfig,
     quota_status: RwLock<QuotaStatus>,
+    /// True when keychain is usable and app credentials exist (play still may be unwired).
+    official_ready_for_auth: RwLock<bool>,
 }
 
 impl OfficialService {
@@ -49,15 +53,21 @@ impl OfficialService {
         let credentials = Arc::new(CredentialStore::new());
         let auth = Arc::new(AuthService::new(credentials.clone()));
         let mpv = Arc::new(MpvManager::new(None));
-        let player = Arc::new(OfficialPlayer::new(mpv.clone(), auth.clone(), credentials.clone()));
+        let player = Arc::new(OfficialPlayer::new(
+            mpv.clone(),
+            auth.clone(),
+            credentials.clone(),
+        ));
 
         Self {
             auth,
             player,
             credentials,
             mpv,
+            cli: RwLock::new(None),
             config,
             quota_status: RwLock::new(QuotaStatus::default()),
+            official_ready_for_auth: RwLock::new(false),
         }
     }
 
@@ -74,29 +84,98 @@ impl OfficialService {
             player,
             credentials,
             mpv,
+            cli: RwLock::new(None),
             config,
             quota_status: RwLock::new(QuotaStatus::default()),
+            official_ready_for_auth: RwLock::new(false),
         }
     }
 
-    /// Start the service (initialize components).
+    /// Start the service (keychain probe + ncm-cli discovery). Never hangs on keychain.
     pub async fn start(&self) -> Result<(), ApiError> {
         info!("Starting official service");
 
-        if !self.credentials.has_app_credentials() {
-            warn!("App credentials not configured - official features unavailable");
+        let probe = self.credentials.probe_at_startup();
+        match probe {
+            KeychainProbeResult::Ready => {
+                info!("Keychain ready with app credentials");
+            }
+            KeychainProbeResult::Empty => {
+                warn!("App credentials not configured — official login unavailable");
+            }
+            KeychainProbeResult::Unavailable => {
+                warn!(
+                    "Keychain unavailable (denied/timeout) — official features degraded; HTTP/WS continue"
+                );
+            }
         }
 
+        match NcmCli::discover() {
+            Ok(cli) => {
+                if probe == KeychainProbeResult::Ready {
+                    if let Ok(creds) = self.credentials.get_app_credentials() {
+                        if let Err(e) = cli.sync_app_credentials(&creds.app_id, &creds.private_key)
+                        {
+                            warn!("Failed to sync credentials into ncm-cli config: {e}");
+                        }
+                    }
+                }
+                self.auth.set_cli(cli.clone()).await;
+                *self.cli.write().await = Some(cli);
+                info!("ncm-cli discovered for official login");
+            }
+            Err(e) => {
+                warn!("ncm-cli not available: {e}");
+            }
+        }
+
+        let auth_ready = probe == KeychainProbeResult::Ready
+            && self.cli.read().await.is_some()
+            && self.credentials.keychain_available();
+        *self.official_ready_for_auth.write().await = auth_ready;
+
         Ok(())
+    }
+
+    /// Whether official auth path is usable (creds + keychain + ncm-cli).
+    pub async fn auth_path_ready(&self) -> bool {
+        *self.official_ready_for_auth.read().await
+    }
+
+    /// Official playback layer target readiness for hand-off.
+    ///
+    /// Returns false while official play remains unwired (pending headless mpv
+    /// confirmation), even if login works. Also false when creds/keychain/cli missing.
+    pub async fn playback_target_ready(&self) -> bool {
+        // Play is intentionally unwired this PR — hand-off to-official must not
+        // report ready / HTTP 200.
+        false
+    }
+
+    /// Human-readable reason the official playback target is not ready (no secrets).
+    pub async fn playback_target_not_ready_reason(&self) -> String {
+        if !self.credentials.keychain_available() {
+            return "Keychain unavailable — official features degraded".into();
+        }
+        if !self.credentials.has_app_credentials() {
+            return "Official service not available - credentials not configured".into();
+        }
+        if self.cli.read().await.is_none() {
+            return "ncm-cli not available".into();
+        }
+        let status = self.auth.status().await;
+        if !status.logged_in {
+            return "Official service not available - user not logged in".into();
+        }
+        "Official play unwired until headless mpv is confirmed (no window/Dock icon)".into()
     }
 
     /// Stop the service.
     pub async fn stop(&self) -> Result<(), ApiError> {
         info!("Stopping official service");
-        self.player.shutdown().await.map_err(|e| ApiError::new(
-            ErrorCode::InternalError,
-            e.to_string(),
-        ))?;
+        // Do not start/stop a competing MpvManager alongside ncm-cli's player.
+        // Official play is unwired; only clear local state.
+        let _ = self.player.stop().await;
         Ok(())
     }
 
@@ -110,16 +189,12 @@ impl OfficialService {
         self.quota_status.read().await.exceeded
     }
 
-    /// Search the official catalog.
-    ///
-    /// Requires app credentials and user login.
-    /// Returns CATALOG_SERVICE_UNAVAILABLE if credentials missing.
-    /// Returns QUOTA_EXCEEDED if API quota exceeded.
+    /// Search the official catalog — intentionally unconnected this PR.
     pub async fn search(
         &self,
-        query: &str,
-        limit: u32,
-        offset: u32,
+        _query: &str,
+        _limit: u32,
+        _offset: u32,
     ) -> Result<CatalogSearchResponse, ApiError> {
         self.check_prerequisites().await?;
 
@@ -130,17 +205,13 @@ impl OfficialService {
             ));
         }
 
-        warn!("Catalog search not implemented - requires AppID onboarding");
-
         Err(ApiError::new(
             ErrorCode::CatalogServiceUnavailable,
-            "Catalog search requires official API credentials. Please configure AppID.",
+            "Official catalog search is not wired in this build.",
         ))
     }
 
-    /// Get track info by encrypted ID.
-    ///
-    /// Uses cache when available, falls back to API.
+    /// Get track info by encrypted ID — intentionally unconnected this PR.
     pub async fn get_track(&self, encrypted_id: &str) -> Result<OfficialTrack, ApiError> {
         self.check_prerequisites().await?;
 
@@ -151,49 +222,42 @@ impl OfficialService {
             ));
         }
 
-        warn!("Track lookup not implemented - requires AppID onboarding");
-
         Err(ApiError::new(
             ErrorCode::CatalogServiceUnavailable,
-            format!("Track lookup requires official API credentials. Track: {}", encrypted_id),
+            format!(
+                "Official track lookup is not wired in this build. Track id length: {}",
+                encrypted_id.len()
+            ),
         ))
     }
 
-    /// Get track info by original (numeric) ID.
+    /// Get track info by original (numeric) ID — intentionally unconnected this PR.
     pub async fn get_track_by_original_id(&self, original_id: i64) -> Result<OfficialTrack, ApiError> {
         self.check_prerequisites().await?;
 
-        warn!("Track lookup by original ID not implemented - requires AppID onboarding");
-
         Err(ApiError::new(
             ErrorCode::CatalogServiceUnavailable,
-            format!("Track lookup requires official API credentials. Original ID: {}", original_id),
+            format!(
+                "Official track lookup is not wired in this build. Original id present: {}",
+                original_id != 0
+            ),
         ))
     }
 
     /// Check if a track is playable.
-    ///
-    /// A track must have visible=true and pass official playability checks.
     pub async fn is_track_playable(&self, encrypted_id: &str) -> Result<bool, ApiError> {
         match self.get_track(encrypted_id).await {
             Ok(track) => Ok(track.playable),
-            Err(e) if e.code == ErrorCode::CatalogServiceUnavailable => {
-                Ok(false)
-            }
+            Err(e) if e.code == ErrorCode::CatalogServiceUnavailable => Ok(false),
             Err(e) => Err(e),
         }
     }
 
     /// Set quota exceeded status.
-    ///
-    /// Called when official API returns quota error.
-    /// Stops official requests until quota resets.
     pub async fn set_quota_exceeded(&self, error_message: &str) {
         let mut status = self.quota_status.write().await;
         status.exceeded = true;
         status.error_message = Some(error_message.to_string());
-
-        error!("API quota exceeded: {}", error_message);
     }
 
     /// Reset quota status.
@@ -203,9 +267,8 @@ impl OfficialService {
         info!("Quota status reset");
     }
 
-    /// Check prerequisites for official API calls.
     async fn check_prerequisites(&self) -> Result<(), ApiError> {
-        if !self.credentials.has_app_credentials() {
+        if !self.credentials.keychain_available() || !self.credentials.has_app_credentials() {
             return Err(ApiError::new(
                 ErrorCode::AuthCredentialsMissing,
                 "App credentials (AppID/PrivateKey) not configured",
@@ -223,10 +286,7 @@ impl OfficialService {
         Ok(())
     }
 
-    /// Configure app credentials.
-    ///
-    /// Stores AppID and PrivateKey in OS keychain.
-    /// Never store in logs, frontend, repo, or SQLite.
+    /// Configure app credentials (stores in OS keychain only).
     pub async fn configure_credentials(
         &self,
         app_id: &str,
@@ -243,6 +303,13 @@ impl OfficialService {
             ApiError::new(ErrorCode::AuthCredentialsInvalid, e.to_string())
         })?;
 
+        if let Some(cli) = self.cli.read().await.clone() {
+            let _ = cli.sync_app_credentials(&creds.app_id, &creds.private_key);
+        }
+
+        *self.official_ready_for_auth.write().await =
+            self.credentials.keychain_available() && self.cli.read().await.is_some();
+
         info!("App credentials configured");
         Ok(())
     }
@@ -252,7 +319,7 @@ impl OfficialService {
         self.credentials.clear_app_credentials().map_err(|e| {
             ApiError::new(ErrorCode::InternalError, e.to_string())
         })?;
-
+        *self.official_ready_for_auth.write().await = false;
         info!("App credentials cleared");
         Ok(())
     }
@@ -266,7 +333,11 @@ mod tests {
         let credentials = Arc::new(CredentialStore::with_service_name("com.aloud.test"));
         let auth = Arc::new(AuthService::new(credentials.clone()));
         let mpv = Arc::new(MpvManager::new(None));
-        let player = Arc::new(OfficialPlayer::new(mpv.clone(), auth.clone(), credentials.clone()));
+        let player = Arc::new(OfficialPlayer::new(
+            mpv.clone(),
+            auth.clone(),
+            credentials.clone(),
+        ));
 
         OfficialService::with_components(
             credentials,
@@ -280,11 +351,20 @@ mod tests {
     #[tokio::test]
     async fn test_search_without_credentials() {
         let service = create_test_service();
+        let _ = service.credentials.probe_at_startup();
         let result = service.search("test", 20, 0).await;
 
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.code, ErrorCode::AuthCredentialsMissing);
+    }
+
+    #[tokio::test]
+    async fn test_playback_target_not_ready() {
+        let service = create_test_service();
+        assert!(!service.playback_target_ready().await);
+        let reason = service.playback_target_not_ready_reason().await;
+        assert!(!reason.is_empty());
     }
 
     #[tokio::test]
@@ -298,7 +378,10 @@ mod tests {
 
         let status = service.quota_status().await;
         assert!(status.exceeded);
-        assert_eq!(status.error_message, Some("Test quota exceeded".to_string()));
+        assert_eq!(
+            status.error_message,
+            Some("Test quota exceeded".to_string())
+        );
 
         service.reset_quota().await;
         assert!(!service.is_quota_exceeded().await);

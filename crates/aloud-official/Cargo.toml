@@ -17,6 +17,7 @@ tracing = { workspace = true }
 parking_lot = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }
+getrandom = { workspace = true }
 
 # Keyring for secure credential storage
 keyring = { workspace = true }
@@ -26,6 +27,15 @@ tokio-process = "0.2"
 
 # IPC with mpv
 serde_repr = "0.1"
+
+# ncm-cli credential file (same AES scheme as CLI 0.1.7) + QR for login UI
+dirs = "5.0"
+aes = "0.8"
+cbc = "0.1"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

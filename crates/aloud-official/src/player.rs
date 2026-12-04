@@ -72,11 +72,13 @@ impl OfficialPlayer {
 
     /// Play a track by encrypted ID.
     ///
-    /// This initiates playback through the official service.
-    /// The actual stream URL comes from the official playback service,
-    /// never from unauthorized sources.
+    /// Official play via ncm-cli+mpv is intentionally **unwired** in this build
+    /// until PM confirms mpv shows neither a desktop window nor a Dock icon on
+    /// the target Mac. No mpv wrapper and no Tauri/libmpv embed are introduced.
+    /// Existing `/v1/official-player/*` contract is preserved; clients receive a
+    /// clear non-success error.
     pub async fn play(&self, track_id: &str) -> Result<(), PlaybackError> {
-        if !self.credentials.has_app_credentials() {
+        if !self.credentials.keychain_available() || !self.credentials.has_app_credentials() {
             return Err(PlaybackError::ServiceUnavailable(
                 "App credentials not configured".to_string(),
             ));
@@ -89,17 +91,14 @@ impl OfficialPlayer {
             ));
         }
 
-        if !self.mpv.is_healthy() {
-            self.mpv.start().await?;
-        }
-
         warn!(
-            "Official playback not fully implemented - requires AppID onboarding. Track: {}",
-            track_id
+            "Official play left unwired pending headless mpv confirmation (no window/Dock). track_len={}",
+            track_id.len()
         );
 
         Err(PlaybackError::ServiceUnavailable(
-            "Official playback service not available - awaiting AppID onboarding".to_string(),
+            "Official play unwired until headless mpv is confirmed (no window/Dock icon)"
+                .to_string(),
         ))
     }
 
