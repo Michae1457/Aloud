@@ -33,7 +33,7 @@ export function TrackItem({
       className={clsx(
         'group flex items-center gap-3 rounded-lg transition-colors',
         onClick && 'cursor-pointer hover:bg-bg-hover',
-        isActive && 'bg-bg-surface',
+        isActive && 'track-row-active',
         size === 'sm' ? 'p-2' : 'p-3',
         className
       )}

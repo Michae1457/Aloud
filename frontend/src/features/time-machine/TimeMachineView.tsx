@@ -213,7 +213,9 @@ function DayRow({
             )}
           </div>
         ) : (
-          <div className="text-text-muted text-sm py-2">没有记录</div>
+          <div className="text-text-muted text-sm py-2">
+            {isToday ? '还没有这一天的记录' : '没有记录'}
+          </div>
         )}
       </div>
     </div>
@@ -242,6 +244,9 @@ function RecordRow({ record }: { record: ListeningRecord }) {
   );
 }
 
+const PLAY_TASTE_LOCKED =
+  '这一天记下的歌，还没有能在干净壳里播放的。可以先看记录，或把已有文件放到 After Hours。';
+
 function DayDetailView({
   day,
   onBack,
@@ -250,19 +255,31 @@ function DayDetailView({
   onBack: () => void;
 }) {
   const [playingTaste, setPlayingTaste] = useState(false);
-  const [tasteError, setTasteError] = useState<string | null>(null);
+  const [tasteLocked, setTasteLocked] = useState(!day.hasOfficialRecords);
+  const [tasteMessage, setTasteMessage] = useState<string | null>(
+    !day.hasOfficialRecords ? PLAY_TASTE_LOCKED : null
+  );
 
   const handlePlayTaste = async () => {
     setPlayingTaste(true);
-    setTasteError(null);
+    setTasteMessage(null);
     try {
       const api = getApiClient();
       const result = await api.timeMachine.playTaste(day.date);
       if (!result.canPlay) {
-        setTasteError(result.reason || '无法按口味播放');
+        const reason = result.reason?.trim();
+        const useReason =
+          reason &&
+          (reason === PLAY_TASTE_LOCKED || reason.includes('干净壳'));
+        setTasteLocked(true);
+        setTasteMessage(useReason ? reason : PLAY_TASTE_LOCKED);
+      } else {
+        setTasteLocked(false);
+        setTasteMessage(null);
       }
     } catch {
-      setTasteError('播放失败，请重试');
+      setTasteLocked(false);
+      setTasteMessage('播放失败，请重试');
     } finally {
       setPlayingTaste(false);
     }
@@ -271,6 +288,8 @@ function DayDetailView({
   const mostPlayed = day.records.reduce((max, r) =>
     r.playCount > (max?.playCount || 0) ? r : max, day.records[0]
   );
+
+  const showLockedCopy = tasteLocked || !day.hasOfficialRecords;
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -283,12 +302,9 @@ function DayDetailView({
             {day.year} 年 {day.month} 月 {day.day} 日 · {WEEKDAYS[day.dayOfWeek]} · 官方记录与本应用记下的已分开标明
           </p>
         </div>
-        <button
-          onClick={onBack}
-          className="text-sm text-text-secondary hover:text-text-primary"
-        >
+        <Button variant="text" size="sm" onClick={onBack}>
           返回 {day.month} 月
-        </button>
+        </Button>
       </header>
 
       <div className="flex-1 overflow-auto px-6 pb-6">
@@ -301,19 +317,20 @@ function DayDetailView({
 
             <div className="mb-6">
               <Button
-                variant="outline"
+                variant="secondary"
                 onClick={handlePlayTaste}
                 disabled={playingTaste || !day.hasOfficialRecords}
               >
                 {playingTaste ? '准备中...' : '按这天的口味播一场'}
               </Button>
-              {tasteError && (
-                <p className="text-sm text-text-muted mt-2">{tasteError}</p>
-              )}
-              {!day.hasOfficialRecords && (
+              {showLockedCopy ? (
                 <p className="text-sm text-text-muted mt-2">
-                  这天没有官方播放记录，无法按口味播放
+                  {tasteMessage || PLAY_TASTE_LOCKED}
                 </p>
+              ) : (
+                tasteMessage && (
+                  <p className="text-sm text-text-muted mt-2">{tasteMessage}</p>
+                )
               )}
             </div>
 

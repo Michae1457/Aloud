@@ -56,8 +56,10 @@ export const MOCK_TRACKS: Track[] = [
     key: '5A',
     source: 'netease',
     sourceId: 'ne-34567',
-    hasFile: false,
+    // Candidate local match — needs on-canvas confirm before treated as 文件
+    hasFile: true,
     fileConfirmed: false,
+    filePath: '/music/南口 - 夜班车.flac',
   },
   {
     id: 'track-4',

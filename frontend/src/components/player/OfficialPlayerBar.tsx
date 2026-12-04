@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
+import { useDecksStore } from '@/store/decks';
 import { getApiClient } from '@/api';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
@@ -20,6 +21,13 @@ export function OfficialPlayerBar() {
   const setState = usePlaybackStore((s) => s.setState);
   const openParallelLives = useAppStore((s) => s.openParallelLives);
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
+  const setActiveEngine = useAppStore((s) => s.setActiveEngine);
+  const setCurrentView = useAppStore((s) => s.setCurrentView);
+  const engineSwitchHint = useAppStore((s) => s.engineSwitchHint);
+  const deckA = useDecksStore((s) => s.deckA);
+  const deckB = useDecksStore((s) => s.deckB);
+
+  const hasAfterHoursSession = Boolean(deckA.track || deckB.track);
 
   useEffect(() => {
     const api = getApiClient();
@@ -53,10 +61,27 @@ export function OfficialPlayerBar() {
     }
   };
 
+  const handlePutOnDeckA = () => {
+    setActiveEngine('file');
+    setCurrentView('after-hours');
+  };
+
+  const handleReturnToAfterHours = () => {
+    setActiveEngine('file');
+    setCurrentView('after-hours');
+  };
+
   if (!state.currentTrack) {
     return (
-      <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center justify-center">
-        <span className="text-text-muted text-sm">选择一首歌开始播放</span>
+      <div className="bg-bg-elevated border-t border-border-subtle">
+        {engineSwitchHint && (
+          <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
+            {engineSwitchHint}
+          </div>
+        )}
+        <div className="h-20 flex items-center justify-center">
+          <span className="text-text-muted text-sm">选择一首歌开始播放</span>
+        </div>
       </div>
     );
   }
@@ -64,83 +89,106 @@ export function OfficialPlayerBar() {
   const { currentTrack, isPlaying, position, duration } = state;
 
   return (
-    <div className="h-20 bg-bg-elevated border-t border-border-subtle flex items-center px-4 gap-4">
-      <div className="flex items-center gap-3 w-64">
-        <Cover
-          src={currentTrack.coverUrl}
-          alt={currentTrack.title}
-          size="lg"
-          title={currentTrack.title}
-        />
-        <div className="min-w-0">
-          <div className="text-xs text-text-secondary mb-0.5">正在听</div>
-          <div className="font-medium text-text-primary truncate">
-            {currentTrack.title}
-          </div>
-          <div className="text-sm text-text-secondary truncate flex items-center gap-2">
-            <span>{currentTrack.artist}</span>
-            {currentTrack.fileConfirmed ? (
-              <Badge variant="file">文件</Badge>
-            ) : (
-              <Badge variant="stream">流媒体仅讲解</Badge>
-            )}
-          </div>
+    <div className="bg-bg-elevated border-t border-border-subtle">
+      {engineSwitchHint && (
+        <div className="px-4 py-1.5 text-center text-xs text-text-secondary border-b border-border-subtle">
+          {engineSwitchHint}
         </div>
-      </div>
+      )}
 
-      <div className="flex items-center gap-3">
-        <button
-          onClick={handlePrev}
-          className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
-        >
-          <PrevIcon />
-        </button>
-        <button
-          onClick={handlePlayPause}
-          className="w-10 h-10 flex items-center justify-center rounded-full bg-text-primary text-bg-base hover:bg-text-secondary transition-colors"
-        >
-          {isPlaying ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <button
-          onClick={handleNext}
-          className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
-        >
-          <NextIcon />
-        </button>
-      </div>
-
-      <div className="flex-1 flex items-center gap-3">
-        <span className="tabular-nums text-xs text-text-secondary w-10 text-right">
-          {formatTime(position)}
-        </span>
-        <div className="flex-1 relative">
-          <Waveform
-            position={position}
-            duration={duration}
-            height={32}
-            onClick={handleSeek}
+      <div className="h-20 flex items-center px-4 gap-4">
+        <div className="flex items-center gap-3 w-64">
+          <Cover
+            src={currentTrack.coverUrl}
+            alt={currentTrack.title}
+            size="lg"
+            title={currentTrack.title}
           />
+          <div className="min-w-0">
+            <div className="text-xs text-text-secondary mb-0.5">正在听</div>
+            <div className="font-medium text-text-primary truncate">
+              {currentTrack.title}
+            </div>
+            <div className="text-sm text-text-secondary truncate flex items-center gap-2">
+              <span>{currentTrack.artist}</span>
+              {currentTrack.fileConfirmed ? (
+                <Badge variant="file">文件</Badge>
+              ) : (
+                <Badge variant="stream">流媒体·仅讲解</Badge>
+              )}
+            </div>
+          </div>
         </div>
-        <span className="tabular-nums text-xs text-text-secondary w-10">
-          {formatTime(duration)}
-        </span>
-      </div>
 
-      <div className="flex items-center gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => openParallelLives(currentTrack.id)}
-        >
-          Parallel Lives
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => openTeachStructure(currentTrack)}
-        >
-          听结构
-        </Button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={handlePrev}
+            className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+          >
+            <PrevIcon />
+          </button>
+          <button
+            onClick={handlePlayPause}
+            className="w-10 h-10 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent-hover transition-colors"
+          >
+            {isPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <button
+            onClick={handleNext}
+            className="w-8 h-8 flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors"
+          >
+            <NextIcon />
+          </button>
+        </div>
+
+        <div className="flex-1 flex items-center gap-3">
+          <span className="tabular-nums text-xs text-text-secondary w-10 text-right">
+            {formatTime(position)}
+          </span>
+          <div className="flex-1 relative">
+            <Waveform
+              position={position}
+              duration={duration}
+              height={32}
+              onClick={handleSeek}
+            />
+          </div>
+          <span className="tabular-nums text-xs text-text-secondary w-10">
+            {formatTime(duration)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openParallelLives(currentTrack.id)}
+          >
+            Parallel Lives
+          </Button>
+          {hasAfterHoursSession && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleReturnToAfterHours}
+            >
+              回到 After Hours
+            </Button>
+          )}
+          {currentTrack.fileConfirmed ? (
+            <Button variant="primary" size="sm" onClick={handlePutOnDeckA}>
+              放到 A 盘练
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => openTeachStructure(currentTrack)}
+            >
+              听结构
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );

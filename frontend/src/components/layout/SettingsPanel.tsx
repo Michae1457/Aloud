@@ -6,9 +6,9 @@ import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
 
 const THEMES: { id: Theme; label: string; color: string }[] = [
-  { id: 'ivory', label: '象牙（默认）', color: '#d4c4a8' },
-  { id: 'clay', label: '陶土', color: '#c17d6a' },
-  { id: 'sage', label: '灰绿', color: '#7a9b7a' },
+  { id: 'ivory', label: '象牙（默认）', color: '#e6d9c4' },
+  { id: 'clay', label: '陶土', color: '#b26549' },
+  { id: 'sage', label: '灰绿', color: '#7c8c71' },
 ];
 
 interface SettingsPanelProps {
@@ -91,7 +91,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
             <p className="text-sm text-text-muted mb-2">
               扫描本地音乐文件，与流媒体曲库匹配
             </p>
-            <Button variant="outline" size="sm" disabled>
+            <Button variant="secondary" size="sm" disabled>
               添加文件夹
             </Button>
           </div>

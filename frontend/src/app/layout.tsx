@@ -6,7 +6,9 @@ export const metadata: Metadata = {
   description: 'Personal listening and DJ practice app',
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN" data-theme="ivory">
       <body>{children}</body>

@@ -11,6 +11,7 @@ export function FileEngineBar() {
   const deckB = useDecksStore((s) => s.deckB);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const closeParallelLives = useAppStore((s) => s.closeParallelLives);
+  const openParallelLives = useAppStore((s) => s.openParallelLives);
 
   const activeDeck = deckA.isPlaying ? 'A' : deckB.isPlaying ? 'B' : deckA.track ? 'A' : 'B';
   const activeTrack = activeDeck === 'A' ? deckA.track : deckB.track;
@@ -68,12 +69,13 @@ export function FileEngineBar() {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => setCurrentView('quiet-room')}
+          onClick={() => activeTrack && openParallelLives(activeTrack.id)}
+          disabled={!activeTrack}
         >
           Parallel Lives
         </Button>
         <Button
-          variant="outline"
+          variant="primary"
           size="sm"
           onClick={handleSaveAfterHours}
         >

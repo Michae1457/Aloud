@@ -10,6 +10,7 @@ interface BadgeProps {
   className?: string;
 }
 
+/** Dot + text source label — no outlined chip chrome. */
 export function Badge({
   variant = 'default',
   size = 'sm',
@@ -19,23 +20,27 @@ export function Badge({
   return (
     <span
       className={clsx(
-        'inline-flex items-center gap-1 rounded font-medium',
+        'inline-flex items-center gap-1.5 font-medium',
         {
-          'bg-bg-surface text-text-secondary': variant === 'default',
-          'bg-file/15 text-file': variant === 'file',
-          'bg-stream/15 text-stream': variant === 'stream',
-          'bg-accent-muted text-accent': variant === 'official' || variant === 'accent',
-          'bg-bg-hover text-text-secondary': variant === 'local',
-          'px-1.5 py-0.5 text-xs': size === 'sm',
-          'px-2 py-1 text-sm': size === 'md',
+          'text-text-secondary':
+            variant === 'default' ||
+            variant === 'local' ||
+            variant === 'stream' ||
+            variant === 'official',
+          'text-file': variant === 'file',
+          'text-accent': variant === 'accent',
+          'text-xs': size === 'sm',
+          'text-sm': size === 'md',
         },
         className
       )}
     >
       {variant === 'file' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-file" />}
-      {variant === 'stream' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-stream" />}
+      {variant === 'stream' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-text-tertiary" />}
       {variant === 'official' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent" />}
       {variant === 'local' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-text-tertiary" />}
+      {variant === 'accent' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent" />}
+      {variant === 'default' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-text-muted" />}
       {children}
     </span>
   );
@@ -46,7 +51,7 @@ export function SourceBadge({ source, hasFile }: { source: 'netease' | 'file' | 
     return <Badge variant="file">文件</Badge>;
   }
   if (source === 'netease') {
-    return <Badge variant="stream">流媒体仅讲解</Badge>;
+    return <Badge variant="stream">流媒体·仅讲解</Badge>;
   }
   return null;
 }

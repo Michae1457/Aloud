@@ -6,7 +6,7 @@ import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import type { Track, QueueItem, SearchResult } from '@/types';
 import { Cover } from '@/components/ui/Cover';
-import { Badge, SourceBadge } from '@/components/ui/Badge';
+import { SourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { TrackItem } from '@/components/ui/TrackItem';
 import { SearchBar } from './SearchBar';
@@ -17,6 +17,8 @@ export function QuietRoomView() {
   const setQueue = usePlaybackStore((s) => s.setQueue);
   const openParallelLives = useAppStore((s) => s.openParallelLives);
   const openTeachStructure = useAppStore((s) => s.openTeachStructure);
+  const setActiveEngine = useAppStore((s) => s.setActiveEngine);
+  const setCurrentView = useAppStore((s) => s.setCurrentView);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
@@ -57,6 +59,11 @@ export function QuietRoomView() {
     await api.queue.addToQueue(track.id);
   };
 
+  const handleLoadToDeckA = () => {
+    setActiveEngine('file');
+    setCurrentView('after-hours');
+  };
+
   const { currentTrack } = playbackState;
 
   return (
@@ -64,7 +71,7 @@ export function QuietRoomView() {
       <header className="flex-shrink-0 p-6 pb-4">
         <h1 className="text-2xl font-semibold text-text-primary mb-1">Quiet Room</h1>
         <p className="text-sm text-text-secondary">
-          干净播放壳。当前是网易云流媒体，播放不会跳出官方 App
+          干净播放壳 · 当前是网易云流媒体，播放不会跳出官方 App
         </p>
       </header>
 
@@ -77,17 +84,19 @@ export function QuietRoomView() {
           <SearchResults
             results={searchResults}
             isSearching={isSearching}
-            query={searchQuery}
             onPlay={handlePlayTrack}
             onAddToQueue={handleAddToQueue}
             openTeachStructure={openTeachStructure}
+            onLoadToDeckA={handleLoadToDeckA}
           />
         ) : (
           <div className="flex gap-8">
             <NowPlaying
+              key={currentTrack?.id ?? 'empty'}
               track={currentTrack}
               onOpenParallelLives={() => currentTrack && openParallelLives(currentTrack.id)}
               onOpenTeach={() => currentTrack && openTeachStructure(currentTrack)}
+              onLoadToDeckA={handleLoadToDeckA}
             />
             <Queue
               items={queue}
@@ -105,11 +114,16 @@ function NowPlaying({
   track,
   onOpenParallelLives,
   onOpenTeach,
+  onLoadToDeckA,
 }: {
   track: Track | null;
   onOpenParallelLives: () => void;
   onOpenTeach: () => void;
+  onLoadToDeckA: () => void;
 }) {
+  const [localFileConfirmed, setLocalFileConfirmed] = useState(false);
+  const [localFileRejected, setLocalFileRejected] = useState(false);
+
   if (!track) {
     return (
       <div className="w-80">
@@ -119,6 +133,10 @@ function NowPlaying({
       </div>
     );
   }
+
+  const fileConfirmed = track.fileConfirmed || localFileConfirmed;
+  const showFileMatchPrompt =
+    track.hasFile && !track.fileConfirmed && !localFileConfirmed && !localFileRejected;
 
   return (
     <div className="w-80 flex-shrink-0">
@@ -145,17 +163,45 @@ function NowPlaying({
       </div>
 
       <div className="flex flex-wrap gap-2 mb-4">
-        <SourceBadge source={track.source} hasFile={track.fileConfirmed} />
-        <Badge variant="accent">Parallel Lives</Badge>
-        <Badge variant="accent">听结构</Badge>
+        <SourceBadge source={track.source} hasFile={fileConfirmed} />
       </div>
 
+      {showFileMatchPrompt && (
+        <div className="mb-4 p-3 rounded-lg bg-bg-surface">
+          <p className="text-sm text-text-secondary mb-3">
+            这首可能对应你的这个文件，是这一首吗？
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setLocalFileConfirmed(true)}
+            >
+              就是这一首
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setLocalFileRejected(true)}
+            >
+              不是
+            </Button>
+          </div>
+        </div>
+      )}
+
       <div className="flex gap-2">
-        <Button variant="outline" size="sm" onClick={onOpenParallelLives}>
+        {fileConfirmed ? (
+          <Button variant="primary" size="sm" onClick={onLoadToDeckA}>
+            放到 A 盘练
+          </Button>
+        ) : (
+          <Button variant="primary" size="sm" onClick={onOpenTeach}>
+            听结构
+          </Button>
+        )}
+        <Button variant="secondary" size="sm" onClick={onOpenParallelLives}>
           Parallel Lives
-        </Button>
-        <Button variant="outline" size="sm" onClick={onOpenTeach}>
-          听结构
         </Button>
       </div>
     </div>
@@ -175,7 +221,10 @@ function Queue({
     <div className="flex-1 min-w-0">
       <h3 className="text-sm font-medium text-text-secondary mb-3">接下来</h3>
       {items.length === 0 ? (
-        <div className="text-text-muted text-sm">队列为空，搜索并添加歌曲</div>
+        <div className="text-sm">
+          <p className="text-text-muted">队列还是空的。</p>
+          <p className="text-text-tertiary">搜索一首歌，点添加放进接下来。</p>
+        </div>
       ) : (
         <div className="space-y-1">
           {items.slice(0, 10).map((item) => (
@@ -201,17 +250,17 @@ function Queue({
 function SearchResults({
   results,
   isSearching,
-  query,
   onPlay,
   onAddToQueue,
   openTeachStructure,
+  onLoadToDeckA,
 }: {
   results: SearchResult;
   isSearching: boolean;
-  query: string;
   onPlay: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
   openTeachStructure: (track: Track) => void;
+  onLoadToDeckA: () => void;
 }) {
   if (isSearching) {
     return (
@@ -224,11 +273,9 @@ function SearchResults({
   if (results.tracks.length === 0) {
     return (
       <div className="py-12 text-center">
-        <p className="text-text-secondary mb-2">
-          没有找到「{query}」相关的结果
-        </p>
+        <p className="text-text-secondary mb-2">没有找到</p>
         <p className="text-text-muted text-sm">
-          尝试其他关键词，或检查曲库来源设置
+          换个关键词再搜一次，搜索框还在上面。
         </p>
       </div>
     );
@@ -271,7 +318,7 @@ function SearchResults({
                 </Button>
               )}
               {track.fileConfirmed && (
-                <Button variant="ghost" size="sm" onClick={() => {}}>
+                <Button variant="ghost" size="sm" onClick={onLoadToDeckA}>
                   放到 A 盘练
                 </Button>
               )}

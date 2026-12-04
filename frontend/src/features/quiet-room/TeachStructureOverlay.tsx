@@ -49,7 +49,7 @@ export function TeachStructureOverlay() {
     loadData();
   }, [teachTrack]);
 
-  const handleLoadToDeck = async () => {
+  const handleLoadToDeck = () => {
     if (!teachTrack?.fileConfirmed) return;
     setActiveEngine('file');
     setCurrentView('after-hours');
@@ -57,7 +57,7 @@ export function TeachStructureOverlay() {
   };
 
   const handleListenStructure = () => {
-    // For stream-only, just starts guided listening
+    // v1: guided listening only — no seek without official structure fields
   };
 
   if (!teachTrack) return null;
@@ -98,9 +98,7 @@ export function TeachStructureOverlay() {
 
             <h2 className="text-2xl font-semibold text-text-primary">{teachTrack.title}</h2>
             <p className="text-text-secondary mb-2">{teachTrack.artist}</p>
-            <p className="text-text-muted text-sm mb-4">
-              {teachTrack.fileConfirmed ? '歌不停，不弹窗' : '歌不停，不弹窗'}
-            </p>
+            <p className="text-text-muted text-sm mb-4">歌不停，不弹窗</p>
           </div>
 
           <div className="flex-1">
@@ -119,6 +117,7 @@ export function TeachStructureOverlay() {
                   {structure.sections.map((section) => (
                     <button
                       key={section.id}
+                      type="button"
                       onClick={() => setActiveSection(section.id)}
                       className={clsx(
                         'w-full flex items-center gap-3 p-3 rounded-lg transition-colors text-left',
@@ -147,20 +146,23 @@ export function TeachStructureOverlay() {
               )}
 
               <p className="text-xs text-text-muted mt-4">
-                点段落即可单曲跳转，当前停在主歌，适合作为练习时的听结构起点。
+                点段落可对照听结构；精确跳转依赖官方结构字段
               </p>
             </div>
 
-            <div className="flex gap-3 mb-6">
+            <div className="flex flex-wrap gap-3 mb-6">
               {teachTrack.fileConfirmed ? (
                 <Button variant="primary" onClick={handleLoadToDeck}>
-                  添加本地或云盘文件，再上双盘
+                  放到 A 盘练
                 </Button>
               ) : (
-                <Button variant="outline" onClick={handleListenStructure}>
-                  按讲解听
+                <Button variant="primary">
+                  添加本地或云盘文件，再上双盘
                 </Button>
               )}
+              <Button variant="secondary" onClick={handleListenStructure}>
+                先按讲解听
+              </Button>
             </div>
           </div>
 
@@ -186,7 +188,7 @@ export function TeachStructureOverlay() {
                     {partner.canLoadToDeck ? (
                       <Badge variant="file">文件</Badge>
                     ) : (
-                      <Badge variant="stream">流媒体仅讲解</Badge>
+                      <Badge variant="stream">流媒体·仅讲解</Badge>
                     )}
                   </div>
                   <p className="text-xs text-text-muted">{partner.matchReason}</p>
