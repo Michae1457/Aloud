@@ -266,19 +266,34 @@ export function createMockDayHistory(date: string): DayHistory {
 }
 
 export function createMockMonthHistory(year: number, month: number): DayHistory[] {
-  const daysInMonth = new Date(year, month, 0).getDate();
-  const today = new Date();
+  const daysInMonthCount = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  // Align mock "today" with Asia/Shanghai calendar used by Time Machine UI.
+  const shanghai = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const todayY = Number(shanghai.find((p) => p.type === 'year')?.value);
+  const todayM = Number(shanghai.find((p) => p.type === 'month')?.value);
+  const todayD = Number(shanghai.find((p) => p.type === 'day')?.value);
   const days: DayHistory[] = [];
-  
-  for (let day = daysInMonth; day >= 1; day--) {
+
+  for (let day = daysInMonthCount; day >= 1; day--) {
+    const afterToday =
+      year > todayY ||
+      (year === todayY && month > todayM) ||
+      (year === todayY && month === todayM && day > todayD);
+    if (afterToday) continue;
+
     const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const d = new Date(year, month - 1, day);
-    
-    if (d > today) {
-      continue;
-    }
-    
-    const hasRecords = Math.random() > 0.4;
+    const dayOfWeek = new Date(Date.UTC(year, month - 1, day, 4, 0, 0)).getUTCDay();
+
+    // Current Shanghai month stays empty so empty-day scanning is testable.
+    // Older months get sparse placeholder rows for layout contrast only —
+    // not the screenshot's November sample set written as a real ledger seed.
+    const isCurrentMonth = year === todayY && month === todayM;
+    const hasRecords = !isCurrentMonth && day % 7 === 2;
     if (hasRecords) {
       days.push(createMockDayHistory(date));
     } else {
@@ -287,13 +302,13 @@ export function createMockMonthHistory(year: number, month: number): DayHistory[
         year,
         month,
         day,
-        dayOfWeek: d.getDay(),
+        dayOfWeek,
         records: [],
         hasOfficialRecords: false,
       });
     }
   }
-  
+
   return days;
 }
 

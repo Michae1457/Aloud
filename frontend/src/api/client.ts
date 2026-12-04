@@ -725,9 +725,21 @@ export async function createApiClient(
           '/v1/listen/time-machine/years',
           'listen'
         );
-        return dto.years?.length ? dto.years : [new Date().getFullYear()];
+        const fallbackYear = Number(
+          new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+          }).format(new Date())
+        );
+        return dto.years?.length ? dto.years : [fallbackYear];
       } catch {
-        return [new Date().getFullYear()];
+        const fallbackYear = Number(
+          new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+          }).format(new Date())
+        );
+        return [fallbackYear];
       }
     },
     async getMonths(year) {
@@ -740,7 +752,15 @@ export async function createApiClient(
         return dto.months || [];
       } catch (error) {
         if (error instanceof ApiRequestError && error.code === 'UNREACHABLE') {
-          return Array.from({ length: 12 }, (_, i) => ({
+          const shanghai = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+          }).formatToParts(new Date());
+          const todayY = Number(shanghai.find((p) => p.type === 'year')?.value);
+          const todayM = Number(shanghai.find((p) => p.type === 'month')?.value);
+          const maxMonth = year > todayY ? 0 : year === todayY ? todayM : 12;
+          return Array.from({ length: maxMonth }, (_, i) => ({
             month: i + 1,
             hasRecords: false,
           }));

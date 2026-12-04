@@ -14,6 +14,10 @@ import type { TrackVersion } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
 
+const PANEL_DESCRIPTION =
+  '在正在听的这首里切换版本，不另开一层，也不打断收听。';
+const EMPTY_VERSIONS = '暂无其他版本。';
+
 export function ParallelLivesPanel() {
   const parallelLivesTrackId = useAppStore((s) => s.parallelLivesTrackId);
   const closeParallelLives = useAppStore((s) => s.closeParallelLives);
@@ -41,10 +45,8 @@ export function ParallelLivesPanel() {
         const api = getApiClient();
         const reachable = await api.readiness.listenReachable();
         if (!reachable) {
+          // Empty list only — no implementation / API notes in the panel.
           setVersions([]);
-          setHint(
-            'Parallel Lives 只接 /v1/listen。启动 aloud-listen 后会列出版本；不在此硬接官方检索。'
-          );
           return;
         }
         // Exact Nolan: GET /v1/listen/parallel-lives?recordingId= or ?workId=
@@ -68,11 +70,6 @@ export function ParallelLivesPanel() {
           deckB: deckB.track?.filePath || deckB.track?.id,
         });
         setVersions(data);
-        if (data.length === 0) {
-          setHint(
-            '暂无其他版本。listen 未返回条目时不补非官方检索，也不调用 official-import；缺字段保持空态。'
-          );
-        }
       } catch {
         setVersions([]);
         setHint('加载对照失败。');
@@ -109,9 +106,10 @@ export function ParallelLivesPanel() {
       await api.parallelLives.switchToVersion(version.id);
     } catch (error) {
       if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-        setHint(error.message);
+        // Missing field → omit action feedback that invents versions; soft fail only.
+        setHint('切换失败。');
       } else {
-        setHint('切换失败。对照只使用 /v1/listen，不补非官方检索。');
+        setHint('切换失败。');
       }
     }
   };
@@ -136,9 +134,9 @@ export function ParallelLivesPanel() {
         await api.parallelLives.previewVersion(confirmingPreview.id);
       } catch (error) {
         if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-          setHint(error.message);
+          setHint('试听失败。');
         } else {
-          setHint('试听失败。缺少 listen 官方 ID 时不绕行走非官方接口。');
+          setHint('试听失败。');
         }
       }
     }
@@ -158,9 +156,9 @@ export function ParallelLivesPanel() {
       if (error instanceof ApiRequestError && error.isStreamRejected()) {
         setHint(STREAM_REJECTED_NEXT_STEP);
       } else if (error instanceof ApiRequestError && error.code === 'LISTEN_FIELD_GAP') {
-        setHint(error.message);
+        setHint('上盘失败。');
       } else {
-        setHint('上盘失败。确认该版本在 listen 里已有对应文件 ID。');
+        setHint('上盘失败。');
       }
     }
     setLoadToDeckVersion(null);
@@ -190,6 +188,7 @@ export function ParallelLivesPanel() {
       <header className="p-4 border-b border-border-subtle flex items-center justify-between">
         <h2 className="font-medium text-text-primary">Parallel Lives</h2>
         <button
+          type="button"
           onClick={closeParallelLives}
           className="text-text-secondary hover:text-text-primary p-1"
         >
@@ -198,9 +197,7 @@ export function ParallelLivesPanel() {
       </header>
 
       <div className="p-4 border-b border-border-subtle">
-        <p className="text-sm text-text-secondary">
-          在同一个播放壳里切换。不另开一层，不打断收听。
-        </p>
+        <p className="text-sm text-text-secondary">{PANEL_DESCRIPTION}</p>
         {hint && <p className="text-xs text-text-muted mt-2">{hint}</p>}
       </div>
 
@@ -210,9 +207,7 @@ export function ParallelLivesPanel() {
             <div className="animate-spin w-5 h-5 border-2 border-accent border-t-transparent rounded-full" />
           </div>
         ) : versions.length === 0 ? (
-          <div className="text-center py-8 text-text-muted text-sm">
-            暂无其他版本
-          </div>
+          <div className="py-2 text-text-muted text-sm">{EMPTY_VERSIONS}</div>
         ) : (
           <div className="space-y-4">
             {versions.map((version) => (
@@ -312,33 +307,35 @@ function VersionRow({
 
   const canAct = version.listenAction !== 'none' && !isPlaying;
 
+  const metaParts: string[] = [];
+  if (version.versionLabel) metaParts.push(version.versionLabel);
+  if (version.year) metaParts.push(String(version.year));
+  if (version.source === 'netease') metaParts.push('网易云');
+
   return (
     <div className="py-1">
       <div className="flex items-start gap-3">
-        <Cover
-          src={version.coverUrl}
-          alt={version.title}
-          size="md"
-        />
+        {version.coverUrl ? (
+          <Cover src={version.coverUrl} alt={version.title || ''} size="md" />
+        ) : null}
         <div className="flex-1 min-w-0">
-          <div className="font-medium text-text-primary truncate text-sm">
-            {version.title}
-          </div>
-          <div className="text-xs text-text-secondary">
-            {version.versionLabel}
-            {version.year && ` · ${version.year}`}
-            {version.source === 'netease' && ' · 网易云'}
-          </div>
+          {version.title && (
+            <div className="font-medium text-text-primary truncate text-sm">
+              {version.title}
+            </div>
+          )}
+          {metaParts.length > 0 && (
+            <div className="text-xs text-text-secondary">{metaParts.join(' · ')}</div>
+          )}
         </div>
         {canAct ? (
           <Button variant="ghost" size="sm" onClick={onAction}>
             {getActionLabel()}
           </Button>
         ) : (
-          <span className={clsx(
-            'text-xs',
-            isPlaying ? 'text-accent' : 'text-text-muted'
-          )}>
+          <span
+            className={clsx('text-xs', isPlaying ? 'text-accent' : 'text-text-muted')}
+          >
             {getActionLabel()}
           </span>
         )}
