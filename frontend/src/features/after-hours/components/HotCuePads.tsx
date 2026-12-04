@@ -23,7 +23,6 @@ interface HotCuePadsProps {
 }
 
 export function HotCuePads({
-  cuePoints,
   activeCues,
   onTrigger,
   onSet,

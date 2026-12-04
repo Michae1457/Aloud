@@ -3,13 +3,12 @@
 import { useState, useEffect, useMemo } from 'react';
 import { clsx } from 'clsx';
 import { getApiClient } from '@/api';
-import type { DayHistory, ListeningRecord, Track } from '@/types';
+import type { DayHistory, ListeningRecord } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { RecordSourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-const MONTHS = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'];
 
 function formatMonthChinese(month: number): string {
   return `${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][month - 1]}月`;
@@ -18,7 +17,7 @@ function formatMonthChinese(month: number): string {
 export function TimeMachineView() {
   const today = new Date();
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(today.getMonth() + 1);
+  const [selectedMonth] = useState(today.getMonth() + 1);
   const [history, setHistory] = useState<DayHistory[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayHistory | null>(null);
@@ -133,10 +132,8 @@ export function TimeMachineView() {
 }
 
 function MonthSection({
-  year,
   month,
   days,
-  isCurrentMonth,
   today,
   onSelectDay,
 }: {
@@ -264,7 +261,7 @@ function DayDetailView({
       if (!result.canPlay) {
         setTasteError(result.reason || '无法按口味播放');
       }
-    } catch (error) {
+    } catch {
       setTasteError('播放失败，请重试');
     } finally {
       setPlayingTaste(false);
@@ -364,11 +361,11 @@ function DayDetailView({
 
               <div className="mt-6 p-4 bg-bg-surface rounded-lg">
                 <div className="h-16 flex items-end justify-between gap-1">
-                  {[...Array(12)].map((_, i) => (
+                  {[35, 55, 42, 70, 48, 62, 40, 78, 52, 66, 45, 58].map((height, i) => (
                     <div
                       key={i}
                       className="flex-1 bg-accent/30 rounded-t"
-                      style={{ height: `${20 + Math.random() * 60}%` }}
+                      style={{ height: `${height}%` }}
                     />
                   ))}
                 </div>

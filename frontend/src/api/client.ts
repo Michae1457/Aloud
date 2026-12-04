@@ -1,5 +1,4 @@
 import type {
-  Track,
   TrackVersion,
   QueueItem,
   PlaybackState,

@@ -4,8 +4,7 @@ import { useState, useEffect } from 'react';
 import { clsx } from 'clsx';
 import { getApiClient } from '@/api';
 import { useAppStore } from '@/store/app';
-import { usePlaybackStore } from '@/store/playback';
-import type { Track, TrackStructure, PartnerTrack } from '@/types';
+import type { TrackStructure, PartnerTrack } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -21,7 +20,6 @@ export function TeachStructureOverlay() {
   const closeTeachStructure = useAppStore((s) => s.closeTeachStructure);
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
-  const playbackState = usePlaybackStore((s) => s.state);
 
   const [structure, setStructure] = useState<TrackStructure | null>(null);
   const [partners, setPartners] = useState<PartnerTrack[]>([]);
@@ -118,7 +116,7 @@ export function TeachStructureOverlay() {
                 </div>
               ) : structure ? (
                 <div className="space-y-2">
-                  {structure.sections.map((section, index) => (
+                  {structure.sections.map((section) => (
                     <button
                       key={section.id}
                       onClick={() => setActiveSection(section.id)}
