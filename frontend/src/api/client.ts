@@ -74,6 +74,9 @@ import type {
   ListenScrobbleEvent,
   ListenStatsDto,
   ListenYearsDto,
+  LoginStartResponseDto,
+  LoginStateDto,
+  LoginWaitResponseDto,
   OfficialPlayerStateDto,
   OfficialTrackDto,
   ParallelLivesDto,
@@ -132,7 +135,16 @@ export interface LibraryApi {
 }
 
 export interface AuthApi {
+  /** GET /v1/auth/status */
   getStatus(): Promise<AuthStatusDto | null>;
+  /** POST /v1/auth/login/start — returns QR / link from official login. */
+  startLogin(): Promise<LoginStateDto>;
+  /** GET /v1/auth/login/wait — poll until success / expiry / cancel. */
+  waitLogin(): Promise<LoginStateDto>;
+  /** POST /v1/auth/logout */
+  logout(): Promise<void>;
+  /** Subscribe to core WS `auth.status` (optional live refresh). */
+  subscribeStatus(callback: (status: AuthStatusDto) => void): () => void;
 }
 
 export interface PlaybackLayerApi {
@@ -620,6 +632,38 @@ export async function createApiClient(
       } catch {
         return null;
       }
+    },
+    async startLogin() {
+      const response = await corePost<LoginStartResponseDto>(
+        core,
+        '/v1/auth/login/start',
+        { method: 'qr' }
+      );
+      return response.state;
+    },
+    async waitLogin() {
+      const response = await coreGet<LoginWaitResponseDto>(
+        core,
+        '/v1/auth/login/wait'
+      );
+      return response.state;
+    },
+    async logout() {
+      await corePost(core, '/v1/auth/logout', {});
+    },
+    subscribeStatus(callback) {
+      let active = true;
+      void auth.getStatus().then((status) => {
+        if (active && status) callback(status);
+      });
+      const unsub = coreWs.on('auth.status', (payload) => {
+        if (!active || !payload || typeof payload !== 'object') return;
+        callback(payload as AuthStatusDto);
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
     },
   };
 

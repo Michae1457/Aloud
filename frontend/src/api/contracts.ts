@@ -80,12 +80,46 @@ export type PlaybackLayerStateDto = {
   fileAvailable: boolean;
 };
 
+/** GET /v1/auth/status — mirrors aloud-types AuthStatus. */
+export type AuthUserDto = {
+  userId: number;
+  nickname: string;
+  avatarUrl?: string | null;
+  vipType: number;
+};
+
 export type AuthStatusDto = {
   loggedIn?: boolean;
+  user?: AuthUserDto | null;
+  expiresAt?: string | null;
+  credentialsConfigured?: boolean;
+  /** Legacy / loose fields some callers still check. */
   authenticated?: boolean;
   nickname?: string;
   displayName?: string;
-  [key: string]: unknown;
+};
+
+/** Tagged login flow state from POST /v1/auth/login/start and GET /v1/auth/login/wait. */
+export type LoginStateDto =
+  | { state: 'idle' }
+  | {
+      state: 'qrPending';
+      qrDataUrl: string;
+      qrKey: string;
+      expiresAt: string;
+      loginUrl?: string | null;
+    }
+  | { state: 'qrScanned'; avatarUrl?: string | null }
+  | { state: 'success'; user: AuthUserDto }
+  | { state: 'failed'; code: string; message: string }
+  | { state: 'cancelled' };
+
+export type LoginStartResponseDto = {
+  state: LoginStateDto;
+};
+
+export type LoginWaitResponseDto = {
+  state: LoginStateDto;
 };
 
 export type ListenDayItemDto = {
