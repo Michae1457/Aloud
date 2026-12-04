@@ -8,57 +8,67 @@
 @import "@fontsource/noto-sans-sc/500.css";
 
 :root {
-  --bg-base: #0a0a0a;
-  --bg-elevated: #141414;
-  --bg-surface: #1a1a1a;
-  --bg-hover: #222222;
-  
-  --text-primary: #f5f5f5;
-  --text-secondary: #a3a3a3;
-  --text-tertiary: #666666;
-  --text-muted: #404040;
-  
-  --border-subtle: #262626;
-  --border-default: #333333;
-  
-  --accent-primary: #d4c4a8;
-  --accent-hover: #e0d4be;
-  --accent-muted: rgba(212, 196, 168, 0.15);
-  
-  --deck-a: #3b82f6;
-  --deck-b: #f97316;
-  --file-badge: #22c55e;
-  --stream-badge: #a855f7;
-  --cue-red: #ef4444;
-  --cue-orange: #f97316;
-  --cue-yellow: #eab308;
-  --cue-green: #22c55e;
-  --cue-blue: #3b82f6;
-  --cue-purple: #8b5cf6;
-  
+  /* Neutrals — shared across themes (design notes) */
+  --bg-base: #0b0b0c;
+  --bg-elevated: #121214;
+  --bg-surface: #19191d;
+  --bg-hover: #242428;
+  --bg-workbench: #09090a;
+
+  --text-primary: #f2f2f3;
+  --text-secondary: #b4b4ba;
+  --text-tertiary: #7a7a82;
+  --text-muted: #4e4e56;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.12);
+
+  /* Theme accent (ivory default) — accent only, not a full skin */
+  --accent-primary: #e6d9c4;
+  --accent-fg: #161412;
+  --accent-hover: #efe4d2;
+  --accent-muted: rgba(230, 217, 196, 0.12);
+
+  /* Functional colors — never used as brand */
+  --deck-a: #4c8cff;
+  --deck-b: #e25b8a;
+  --file-badge: #6f9a7c;
+  --phase: #d89a3a;
+  --cue-1: #e23d28;
+  --cue-2: #f0a000;
+  --cue-3: #e8d84a;
+  --cue-4: #3cb86a;
+  --cue-5: #2aa8c4;
+  --cue-6: #3b6fe0;
+  --cue-7: #8a4fe0;
+  --cue-8: #e04a9a;
+
   --sidebar-width: 184px;
   --player-bar-height: 80px;
-  
+
   --font-sans: 'Instrument Sans', 'Noto Sans SC', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 }
 
 [data-theme="ivory"] {
-  --accent-primary: #d4c4a8;
-  --accent-hover: #e0d4be;
-  --accent-muted: rgba(212, 196, 168, 0.15);
+  --accent-primary: #e6d9c4;
+  --accent-fg: #161412;
+  --accent-hover: #efe4d2;
+  --accent-muted: rgba(230, 217, 196, 0.12);
 }
 
 [data-theme="clay"] {
-  --accent-primary: #c17d6a;
-  --accent-hover: #d08e7b;
-  --accent-muted: rgba(193, 125, 106, 0.15);
+  --accent-primary: #b26549;
+  --accent-fg: #f2f2f3;
+  --accent-hover: #c4775c;
+  --accent-muted: rgba(178, 101, 73, 0.15);
 }
 
 [data-theme="sage"] {
-  --accent-primary: #7a9b7a;
-  --accent-hover: #8bac8b;
-  --accent-muted: rgba(122, 155, 122, 0.15);
+  --accent-primary: #7c8c71;
+  --accent-fg: #f2f2f3;
+  --accent-hover: #8f9e85;
+  --accent-muted: rgba(124, 140, 113, 0.15);
 }
 
 @theme inline {
@@ -66,6 +76,7 @@
   --color-bg-elevated: var(--bg-elevated);
   --color-bg-surface: var(--bg-surface);
   --color-bg-hover: var(--bg-hover);
+  --color-bg-workbench: var(--bg-workbench);
   --color-text-primary: var(--text-primary);
   --color-text-secondary: var(--text-secondary);
   --color-text-tertiary: var(--text-tertiary);
@@ -73,12 +84,13 @@
   --color-border-subtle: var(--border-subtle);
   --color-border-default: var(--border-default);
   --color-accent: var(--accent-primary);
+  --color-accent-fg: var(--accent-fg);
   --color-accent-hover: var(--accent-hover);
   --color-accent-muted: var(--accent-muted);
   --color-deck-a: var(--deck-a);
   --color-deck-b: var(--deck-b);
   --color-file: var(--file-badge);
-  --color-stream: var(--stream-badge);
+  --color-phase: var(--phase);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 }
@@ -101,6 +113,11 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Desktop-first shell baseline */
+#__next, body > div:first-child {
+  min-width: 1024px;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -111,12 +128,12 @@ html, body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-default);
+  background: var(--bg-hover);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-tertiary);
+  background: var(--text-muted);
 }
 
 .tabular-nums {
@@ -126,6 +143,12 @@ html, body {
 
 .font-mono {
   font-family: var(--font-mono);
+}
+
+.wordmark {
+  font-family: var(--font-sans);
+  font-weight: 560;
+  letter-spacing: -0.055em;
 }
 
 input, button, select, textarea {
@@ -202,4 +225,21 @@ button:disabled {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Active list row: theme wash + left mark, no card chrome */
+.track-row-active {
+  position: relative;
+  background: var(--accent-muted);
+}
+
+.track-row-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent-primary);
 }

@@ -61,6 +61,8 @@ export function AfterHoursView() {
 
   const handleLoadDemo = (deck: 'A' | 'B') => {
     const track = deck === 'A' ? MOCK_TRACKS[0] : MOCK_TRACKS[1];
+    // File engine only accepts owned files — never official streaming
+    if (!track.fileConfirmed) return;
     loadTrack(deck, track);
   };
 
@@ -133,8 +135,8 @@ export function AfterHoursView() {
   }
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-bg-base">
-      <TopBar />
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-workbench">
+      <TopBar currentStep={1} />
 
       <div className="flex-shrink-0 flex h-16 border-b border-border-subtle">
         <DeckWaveform
@@ -203,13 +205,13 @@ export function AfterHoursView() {
 
       <div className="flex-shrink-0 p-4 border-t border-border-subtle flex items-center justify-between">
         <div className="text-xs text-text-muted">
-          左右声道分听，左主输出，右预听，播控仅在上。
+          左右声道分听，左主输出，右预听。播控只在盘上。
         </div>
         <div className="flex gap-2">
           <Button variant="ghost" size="sm" onClick={() => openParallelLives(deckA.track?.id || '')}>
             Parallel Lives
           </Button>
-          <Button variant="outline" size="sm">
+          <Button variant="secondary" size="sm">
             保存 After Hours
           </Button>
         </div>
@@ -218,17 +220,26 @@ export function AfterHoursView() {
   );
 }
 
-function TopBar() {
+const TOP_BAR_STEPS = ['听结构', '对拍起歌', '按乐句切换', '用 EQ 切低音让路'] as const;
+
+function TopBar({ currentStep = 1 }: { currentStep?: number }) {
   return (
     <header className="flex-shrink-0 p-4 border-b border-border-subtle flex items-center gap-4">
       <div className="flex items-center gap-2 text-sm">
-        <span className="text-text-muted">听结构</span>
-        <span className="text-text-secondary">→</span>
-        <span className="text-accent">对拍起歌</span>
-        <span className="text-text-secondary">→</span>
-        <span className="text-text-muted">按乐句切换</span>
-        <span className="text-text-secondary">→</span>
-        <span className="text-text-muted">用 EQ 切低音让通道</span>
+        {TOP_BAR_STEPS.map((step, index) => (
+          <span key={step} className="flex items-center gap-2">
+            {index > 0 && <span className="text-text-secondary">→</span>}
+            <span
+              className={
+                index === currentStep
+                  ? 'px-2 py-0.5 rounded-full bg-accent-muted text-accent font-medium'
+                  : 'text-text-muted'
+              }
+            >
+              {step}
+            </span>
+          </span>
+        ))}
       </div>
       <div className="flex-1" />
       <span className="text-xs text-text-muted">Sync 可关</span>
@@ -336,27 +347,39 @@ function EmptyState({
       <header className="flex-shrink-0 p-6">
         <h1 className="text-2xl font-semibold text-text-primary mb-1">After Hours</h1>
         <p className="text-sm text-text-secondary">
-          添加文件到 A 盘，开始练习。双盘需要你拥有的文件。
+          添加文件到 A 盘，开始练习。双盘对拍需要你拥有的文件，流媒体不能上盘。
         </p>
       </header>
 
-      <div className="flex-1 flex items-center justify-center">
-        <div className="text-center max-w-md">
-          <div className="w-48 h-48 mx-auto mb-6 rounded-lg bg-bg-surface flex items-center justify-center">
-            <div className="text-4xl text-text-muted">A</div>
-          </div>
-          <h2 className="text-xl font-medium text-text-primary mb-2">添加文件开始</h2>
-          <p className="text-text-secondary mb-6">
-            从 Quiet Room 找一首有文件的歌，或直接添加本地文件。
-          </p>
-          <div className="flex gap-3 justify-center">
-            <Button variant="primary" onClick={onLoadDemo}>
+      <div className="flex-1 flex items-center justify-center px-6">
+        <div className="w-full max-w-lg space-y-4">
+          <div className="flex items-center justify-between gap-4 py-4 border-b border-border-subtle">
+            <div>
+              <div className="font-medium text-text-primary mb-1">添加文件</div>
+              <p className="text-sm text-text-secondary">
+                从 Quiet Room 找一首有文件的歌，或添加本地 / 云盘文件到 A 盘。
+              </p>
+            </div>
+            <Button variant="file" onClick={onLoadDemo}>
               添加文件
             </Button>
-            <Button variant="outline" onClick={() => openTeachStructure(MOCK_TRACKS[0])}>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-4 border-b border-border-subtle">
+            <div>
+              <div className="font-medium text-text-primary mb-1">听结构</div>
+              <p className="text-sm text-text-secondary">
+                先按讲解听段落。双盘仍锁定，等你有文件再展开。
+              </p>
+            </div>
+            <Button variant="secondary" onClick={() => openTeachStructure(MOCK_TRACKS[0])}>
               听结构
             </Button>
           </div>
+
+          <p className="text-xs text-text-muted pt-2">
+            双盘需要你拥有的文件。未上文件前不展开 jog / 混音台。
+          </p>
         </div>
       </div>
     </div>
@@ -375,6 +398,7 @@ function OneFileState({
   openTeachStructure: (track: Track) => void;
 }) {
   const otherDeck = deck === 'A' ? 'B' : 'A';
+  const deckColor = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -404,8 +428,8 @@ function OneFileState({
           <div
             className="text-sm font-medium px-2 py-1 rounded inline-block mb-2"
             style={{
-              backgroundColor: deck === 'A' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(249, 115, 22, 0.2)',
-              color: deck === 'A' ? '#3b82f6' : '#f97316',
+              backgroundColor: `color-mix(in srgb, ${deckColor} 20%, transparent)`,
+              color: deckColor,
             }}
           >
             {deck} 盘
@@ -422,12 +446,12 @@ function OneFileState({
 
           <div className="flex items-center gap-2 mb-6">
             <Badge variant="file">文件</Badge>
-            <Button variant="primary" onClick={onLoadOther}>
+            <Button variant="file" onClick={onLoadOther}>
               添加文件后才能放到 {otherDeck} 盘
             </Button>
           </div>
 
-          <Button variant="outline" onClick={() => openTeachStructure(track)}>
+          <Button variant="secondary" onClick={() => openTeachStructure(track)}>
             听结构
           </Button>
         </div>

@@ -48,9 +48,11 @@ export function ParallelLivesPanel() {
         handleSwitchInShell(version);
         break;
       case 'preview_leave_deck':
+        setLoadToDeckVersion(null);
         setConfirmingPreview(version);
         break;
       case 'load_to_deck':
+        setConfirmingPreview(null);
         setLoadToDeckVersion(version);
         break;
       case 'none':
@@ -95,6 +97,8 @@ export function ParallelLivesPanel() {
 
   if (!parallelLivesTrackId) return null;
 
+  const showConfirmFooter = Boolean(confirmingPreview || loadToDeckVersion);
+
   return (
     <div className="w-80 h-full bg-bg-elevated border-l border-border-subtle flex flex-col">
       <header className="p-4 border-b border-border-subtle flex items-center justify-between">
@@ -123,9 +127,9 @@ export function ParallelLivesPanel() {
             暂无其他版本
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-4">
             {versions.map((version) => (
-              <VersionCard
+              <VersionRow
                 key={version.id}
                 version={version}
                 isPlaying={currentTrack?.id === version.trackId && version.versionType === 'studio'}
@@ -136,7 +140,7 @@ export function ParallelLivesPanel() {
         )}
       </div>
 
-      {activeEngine === 'official' && (
+      {activeEngine === 'official' && !showConfirmFooter && (
         <div className="p-4 border-t border-border-subtle">
           <Button
             variant="ghost"
@@ -150,26 +154,44 @@ export function ParallelLivesPanel() {
       )}
 
       {confirmingPreview && (
-        <PreviewConfirmModal
-          version={confirmingPreview}
-          onConfirm={() => handlePreviewLeaveDeck(true)}
-          onCancel={() => handlePreviewLeaveDeck(false)}
-        />
+        <div className="p-4 border-t border-border-subtle space-y-3">
+          <p className="text-sm text-text-secondary">
+            试听这个版本会先离开双盘，回到干净播放；A、B 盘会保留。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" size="sm" onClick={() => handlePreviewLeaveDeck(true)}>
+              试听并离开双盘
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => handlePreviewLeaveDeck(false)}>
+              先不试听
+            </Button>
+          </div>
+        </div>
       )}
 
       {loadToDeckVersion && (
-        <LoadToDeckModal
-          version={loadToDeckVersion}
-          onLoadA={() => handleLoadToDeck()}
-          onLoadB={() => handleLoadToDeck()}
-          onCancel={() => setLoadToDeckVersion(null)}
-        />
+        <div className="p-4 border-t border-border-subtle space-y-3">
+          <p className="text-sm text-text-secondary">
+            放到哪一路？默认不覆盖正在练的那一路。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => handleLoadToDeck()}>
+              放到 A 盘
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => handleLoadToDeck()}>
+              放到 B 盘
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setLoadToDeckVersion(null)}>
+              取消
+            </Button>
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
-function VersionCard({
+function VersionRow({
   version,
   isPlaying,
   onAction,
@@ -187,14 +209,14 @@ function VersionCard({
       case 'load_to_deck':
         return '文件';
       case 'none':
-        return version.actionReason || '不可用';
+        return version.actionReason || '这库里暂无';
     }
   };
 
   const canAct = version.listenAction !== 'none' && !isPlaying;
 
   return (
-    <div className="p-3 rounded-lg bg-bg-surface">
+    <div className="py-1">
       <div className="flex items-start gap-3">
         <Cover
           src={version.coverUrl}
@@ -225,72 +247,10 @@ function VersionCard({
         )}
       </div>
       {version.listenAction === 'load_to_deck' && (
-        <p className="text-xs text-text-muted mt-2">
+        <p className="text-xs text-text-muted mt-2 pl-[3.25rem]">
           它已有对应文件，可直接上盘，不必离开工作台
         </p>
       )}
-    </div>
-  );
-}
-
-function PreviewConfirmModal({
-  onConfirm,
-  onCancel,
-}: {
-  version: TrackVersion;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="absolute inset-0 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-bg-elevated rounded-lg p-4 max-w-xs">
-        <h3 className="font-medium text-text-primary mb-2">
-          试听这个版本会先离开双盘，回到干净播放壳试听流媒体版本。A、B 盘会保留。
-        </h3>
-        <div className="flex gap-2 mt-4">
-          <Button variant="primary" size="sm" onClick={onConfirm}>
-            试听并离开双盘
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onCancel}>
-            先不试听
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function LoadToDeckModal({
-  onLoadA,
-  onLoadB,
-  onCancel,
-}: {
-  version: TrackVersion;
-  onLoadA: () => void;
-  onLoadB: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="absolute inset-0 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-bg-elevated rounded-lg p-4 max-w-xs">
-        <p className="text-sm text-text-secondary mb-3">
-          放到哪一路？默认不覆盖正在练的 A 盘。
-        </p>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={onLoadA}>
-            放到 A 盘
-          </Button>
-          <Button variant="primary" size="sm" onClick={onLoadB}>
-            放到 B 盘
-          </Button>
-        </div>
-        <button
-          onClick={onCancel}
-          className="text-xs text-text-muted mt-3 hover:text-text-secondary"
-        >
-          取消
-        </button>
-      </div>
     </div>
   );
 }
