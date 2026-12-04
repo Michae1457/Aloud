@@ -54,9 +54,7 @@ impl AppState {
         let library = LibraryState { import, matcher };
 
         let layer = Arc::new(LayerManager::new());
-        let scrobble = Arc::new(ScrobbleClient::new(
-            "http://localhost:19876/v1/listen/events/scrobble".to_string(),
-        ));
+        let scrobble = Arc::new(ScrobbleClient::new(config.scrobble_url()));
         let handoff = Arc::new(HandoffManager::new(layer.clone(), scrobble.clone()));
         let playback = PlaybackState {
             layer,
@@ -87,18 +85,25 @@ impl AppState {
     }
 
     /// Initialize services (called on server start).
+    ///
+    /// Keychain is probed with a fail-fast timeout inside official.start().
+    /// HTTP/WS still come up when keychain is denied or official play is unwired.
     pub async fn initialize(&self) -> Result<(), anyhow::Error> {
         self.official.start().await?;
 
-        let has_creds = self.official.credentials.has_app_credentials();
+        // Official layer availability for hand-off requires a ready playback target.
+        // Login may work while play remains unwired — do not mark official available
+        // until playback_target_ready() is true.
+        let official_available = self.official.playback_target_ready().await;
         self.playback
             .layer
-            .set_official_available(has_creds)
+            .set_official_available(official_available)
             .await;
 
         tracing::info!(
-            "Services initialized. Official available: {}",
-            has_creds
+            "Services initialized. Official playback available: {}. Scrobble: {}",
+            official_available,
+            self.config.scrobble_url()
         );
 
         Ok(())

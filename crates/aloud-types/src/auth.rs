@@ -45,12 +45,15 @@ pub enum LoginState {
     /// QR code generated, waiting for scan.
     #[serde(rename_all = "camelCase")]
     QrPending {
-        /// QR code data URL (base64 PNG).
+        /// QR code data URL (base64 SVG/PNG).
         qr_data_url: String,
         /// QR code unique key for polling.
         qr_key: String,
         /// When this QR code expires.
         expires_at: DateTime<Utc>,
+        /// Official clickable login link from ncm-cli (backward-compatible optional field).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_url: Option<String>,
     },
     /// QR scanned, waiting for confirmation.
     #[serde(rename_all = "camelCase")]
@@ -159,9 +162,11 @@ mod tests {
             qr_data_url: "data:image/png;base64,test".to_string(),
             qr_key: "abc123".to_string(),
             expires_at: Utc::now(),
+            login_url: Some("https://music.163.com/#/login".into()),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""state":"qrPending""#));
         assert!(json.contains("qrDataUrl"));
+        assert!(json.contains("loginUrl"));
     }
 }

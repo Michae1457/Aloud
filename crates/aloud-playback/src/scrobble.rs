@@ -19,12 +19,20 @@ pub struct ScrobbleClient {
 
 impl ScrobbleClient {
     /// Create a new scrobble client.
+    ///
+    /// `endpoint` should be Nolan's full scrobble URL, e.g.
+    /// `http://127.0.0.1:8787/v1/listen/events/scrobble` (never aloud-core :19876).
     pub fn new(endpoint: String) -> Self {
         Self {
             endpoint,
             enabled: RwLock::new(true),
             pending_events: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Configured endpoint (for diagnostics; contains no secrets).
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// Enable or disable scrobbling.
@@ -188,7 +196,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_scrobble_event_creation() {
-        let client = ScrobbleClient::new("http://localhost:9999".to_string());
+        let client =
+            ScrobbleClient::new("http://127.0.0.1:8787/v1/listen/events/scrobble".to_string());
+        assert!(client.endpoint().contains("8787"));
+        assert!(!client.endpoint().contains("19876"));
 
         client
             .on_start(

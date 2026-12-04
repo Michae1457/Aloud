@@ -3,6 +3,11 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+/// Default Nolan listen base (scrobble target). Not aloud-core's own port.
+pub const DEFAULT_NOLAN_BASE: &str = "http://127.0.0.1:8787";
+/// Scrobble path on Nolan (unchanged unless Nolan documents otherwise).
+pub const SCROBBLE_PATH: &str = "/v1/listen/events/scrobble";
+
 /// Server configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -16,6 +21,8 @@ pub struct Config {
     pub cors_enabled: bool,
     /// Log level.
     pub log_level: String,
+    /// Nolan listen service base URL (scrobble destination).
+    pub nolan_base: String,
 }
 
 impl Default for Config {
@@ -30,11 +37,21 @@ impl Default for Config {
             mpv_path: None,
             cors_enabled: true,
             log_level: "info".to_string(),
+            nolan_base: DEFAULT_NOLAN_BASE.to_string(),
         }
     }
 }
 
 impl Config {
+    /// Full scrobble endpoint URL.
+    pub fn scrobble_url(&self) -> String {
+        format!(
+            "{}{}",
+            self.nolan_base.trim_end_matches('/'),
+            SCROBBLE_PATH
+        )
+    }
+
     /// Create config from environment variables.
     pub fn from_env() -> Self {
         let mut config = Self::default();
@@ -61,6 +78,15 @@ impl Config {
             config.log_level = level;
         }
 
+        // Prefer ALOUD_NOLAN_BASE (same name as file-engine); fall back to legacy alias.
+        if let Ok(base) = std::env::var("ALOUD_NOLAN_BASE")
+            .or_else(|_| std::env::var("ALOUD_LISTEN_BASE"))
+        {
+            if !base.trim().is_empty() {
+                config.nolan_base = base;
+            }
+        }
+
         config
     }
 
@@ -72,6 +98,7 @@ impl Config {
             mpv_path: None,
             cors_enabled: true,
             log_level: "debug".to_string(),
+            nolan_base: DEFAULT_NOLAN_BASE.to_string(),
         }
     }
 
@@ -93,6 +120,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.bind_addr.port(), 19876);
         assert!(config.cors_enabled);
+        assert_eq!(
+            config.scrobble_url(),
+            "http://127.0.0.1:8787/v1/listen/events/scrobble"
+        );
+        assert!(!config.scrobble_url().contains("19876"));
     }
 
     #[test]
