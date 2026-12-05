@@ -25,7 +25,12 @@ use aloud_core::{Config, Server};
 
 pub struct AppState {
     core_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
+    /// Set only after TcpListener::bind succeeds (actual local_addr).
     core_addr: RwLock<Option<std::net::SocketAddr>>,
+    /// Notified when core_addr is published or startup has definitively failed.
+    core_ready: Notify,
+    /// True once start_core_service finished without publishing an address.
+    core_start_failed: Mutex<bool>,
     /// Child we spawned. Empty when an existing listener was reused.
     file_engine: Mutex<Option<std::process::Child>>,
     /// `http://localhost:port` the packaged webview should call.
@@ -48,6 +53,8 @@ async fn main() {
     let app_state = AppState {
         core_handle: RwLock::new(None),
         core_addr: RwLock::new(None),
+        core_ready: Notify::new(),
+        core_start_failed: Mutex::new(false),
         file_engine: Mutex::new(None),
         file_engine_url: Mutex::new(None),
         file_engine_ready: Notify::new(),
@@ -82,6 +89,7 @@ async fn main() {
                 publish_file_engine_url(&handle, &bind);
                 if let Err(e) = start_core_service(&handle, &bind).await {
                     error!("Failed to start core service: {}", e);
+                    mark_core_start_failed(&handle);
                 }
                 // Failure here must not take down core or the official path.
                 if let Err(err) = start_file_engine(&handle, &bind).await {
@@ -118,27 +126,109 @@ fn publish_file_engine_url(app: &tauri::AppHandle, bind_addr: &str) {
     state.file_engine_ready.notify_waiters();
 }
 
+fn mark_core_start_failed(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    {
+        let mut guard = state
+            .core_start_failed
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = true;
+    }
+    state.core_ready.notify_waiters();
+}
+
+fn notify_core_ready(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    {
+        let mut guard = state
+            .core_start_failed
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = false;
+    }
+    state.core_ready.notify_waiters();
+}
+
 async fn start_core_service(
     app: &tauri::AppHandle,
     file_engine_addr: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let state = app.state::<AppState>();
+    // Never advertise a core URL until bind succeeds.
+    *state.core_addr.write().await = None;
+    {
+        let mut guard = state
+            .core_start_failed
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = false;
+    }
 
     let mut config = Config::from_env();
     config.file_engine_addr = file_engine_addr.to_string();
+    let preferred = config.bind_addr;
 
-    let server = Server::new(config).await?;
-    let actual_addr = server.bind_addr();
+    let server = match Server::new(config).await {
+        Ok(server) => server,
+        Err(err) => {
+            *state.core_addr.write().await = None;
+            return Err(err.into());
+        }
+    };
 
+    // Bind first (fallback on AddrInUse). Only then publish the real address.
+    let (listener, actual_addr) = match server.bind().await {
+        Ok(bound) => bound,
+        Err(err) => {
+            *state.core_addr.write().await = None;
+            return Err(err.into());
+        }
+    };
+
+    if actual_addr != preferred {
+        info!(
+            "Core preferred {} was unavailable; bound http://{}",
+            preferred, actual_addr
+        );
+    }
+
+    let app_for_clear = app.clone();
     let handle = tokio::spawn(async move {
-        if let Err(e) = server.run().await {
+        if let Err(e) = server.serve(listener).await {
             error!("Core service error: {}", e);
+            let state = app_for_clear.state::<AppState>();
+            *state.core_addr.write().await = None;
+            {
+                let mut guard = state
+                    .core_start_failed
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                *guard = true;
+            }
+            state.core_ready.notify_waiters();
         }
     });
 
     *state.core_handle.write().await = Some(handle);
-    *state.core_addr.write().await = Some(actual_addr);
 
+    // Confirm the in-process listener answers like aloud-core before advertising.
+    let probe_base = format!("http://{actual_addr}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if aloud_core::probe_core_health(&probe_base).await {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // Bind succeeded; still publish so get_core_url matches the listener.
+            // Health may lag while initialize() runs (mpv / db).
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    *state.core_addr.write().await = Some(actual_addr);
+    notify_core_ready(app);
     info!("Core service started on http://{}", actual_addr);
 
     Ok(())

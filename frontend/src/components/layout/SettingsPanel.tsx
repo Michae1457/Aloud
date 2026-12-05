@@ -6,6 +6,7 @@ import { useAppStore } from '@/store/app';
 import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
 import {
+  AUTH_CORE_NOT_RUNNING,
   AUTH_LOGIN_UNAVAILABLE,
   AUTH_QR_LOAD_FAILED,
   AUTH_STATUS_UNAVAILABLE,
@@ -36,6 +37,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const [loginState, setLoginState] = useState<LoginStateDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [coreDown, setCoreDown] = useState(false);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const closedRef = useRef(false);
@@ -47,6 +49,17 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     }
   }, []);
 
+  const probeCoreDown = useCallback(async (): Promise<boolean> => {
+    try {
+      const reachable = await getApiClient().readiness.coreReachable();
+      if (!closedRef.current) setCoreDown(!reachable);
+      return !reachable;
+    } catch {
+      if (!closedRef.current) setCoreDown(true);
+      return true;
+    }
+  }, []);
+
   const refreshStatus = useCallback(async () => {
     try {
       const next = await getApiClient().auth.getStatus();
@@ -54,6 +67,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       setStatus(next);
       setStatusPhase('ready');
       setError(null);
+      setCoreDown(false);
       if (next.loggedIn) {
         setLoginState(null);
         stopPolling();
@@ -62,9 +76,13 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       if (closedRef.current) return;
       setStatus(null);
       setStatusPhase('error');
+      if (await probeCoreDown()) {
+        setError(AUTH_CORE_NOT_RUNNING);
+        return;
+      }
       setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
     }
-  }, [stopPolling]);
+  }, [probeCoreDown, stopPolling]);
 
   const handleLoginState = useCallback(
     (state: LoginStateDto) => {
@@ -116,6 +134,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       setLoginState(null);
       setBusy(false);
       setError(null);
+      setCoreDown(false);
       setStatusPhase('loading');
 
       try {
@@ -124,18 +143,25 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
         setStatus(next);
         setStatusPhase('ready');
         setError(null);
+        setCoreDown(false);
         if (next.loggedIn) setLoginState(null);
       } catch (err) {
         if (closedRef.current) return;
         setStatus(null);
         setStatusPhase('error');
-        setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
+        if (await probeCoreDown()) {
+          setError(AUTH_CORE_NOT_RUNNING);
+        } else {
+          setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
+        }
       }
 
       try {
         unsub = getApiClient().auth.subscribeStatus((next) => {
           if (closedRef.current) return;
           setStatus(next);
+          setStatusPhase('ready');
+          setCoreDown(false);
           if (next.loggedIn) {
             setLoginState(null);
             stopPolling();
@@ -151,7 +177,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       stopPolling();
       unsub?.();
     };
-  }, [isOpen, stopPolling]);
+  }, [isOpen, probeCoreDown, stopPolling]);
 
   const handleStartLogin = async () => {
     setBusy(true);
@@ -172,7 +198,11 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       stopPolling();
       setBusy(false);
       setLoginState(null);
-      setError(officialAuthErrorMessage(err, AUTH_LOGIN_UNAVAILABLE));
+      if (await probeCoreDown()) {
+        setError(AUTH_CORE_NOT_RUNNING);
+      } else {
+        setError(officialAuthErrorMessage(err, AUTH_LOGIN_UNAVAILABLE));
+      }
     }
   };
 
@@ -258,9 +288,11 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                       : '已登录'
                     : statusPhase === 'ready'
                       ? '未登录'
-                      : statusPhase === 'error'
-                        ? '未能读取'
-                        : '正在读取…'}
+                      : coreDown
+                        ? AUTH_CORE_NOT_RUNNING
+                        : statusPhase === 'error'
+                          ? '未能读取'
+                          : '正在读取…'}
                 </span>
               </div>
 

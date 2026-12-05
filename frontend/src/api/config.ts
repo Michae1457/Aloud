@@ -81,16 +81,22 @@ async function invokeGetCoreUrl(): Promise<string | null> {
 }
 
 async function resolveCoreHttp(): Promise<string> {
-  let core = DEFAULT_CORE;
   if (process.env.NEXT_PUBLIC_CORE_URL) {
-    core = process.env.NEXT_PUBLIC_CORE_URL.replace(/\/$/, '');
+    const core = process.env.NEXT_PUBLIC_CORE_URL.replace(/\/$/, '');
+    return hasTauri() ? loopbackHostnameForWebview(core) : core;
   }
-  const tauriUrl = await invokeGetCoreUrl();
-  if (tauriUrl) core = tauriUrl.replace(/\/$/, '');
-  // Same packaged-webview rule as the practice desk: `get_core_url` is
-  // `http://127.0.0.1:<port>`, which `tauri://localhost` will not fetch.
-  if (hasTauri()) core = loopbackHostnameForWebview(core);
-  return core;
+  if (hasTauri()) {
+    // Packaged shell must use the bind-first address from get_core_url.
+    // Do not assume 19876 is free or that an unrelated listener is aloud-core.
+    const tauriUrl = await invokeGetCoreUrl();
+    if (tauriUrl) {
+      return loopbackHostnameForWebview(tauriUrl.replace(/\/$/, ''));
+    }
+    // Unreachable sentinel so readiness fails closed, instead of talking to
+    // whatever unrelated process may already hold the default port.
+    return loopbackHostnameForWebview('http://127.0.0.1:1');
+  }
+  return DEFAULT_CORE;
 }
 
 export async function resolveApiBases(): Promise<ApiBases> {

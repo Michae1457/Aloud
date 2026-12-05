@@ -33,17 +33,47 @@ pub async fn stop_core(state: State<'_, AppState>) -> Result<(), String> {
         info!("Core service stopped");
     }
     *state.core_addr.write().await = None;
+    {
+        let mut guard = state
+            .core_start_failed
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = true;
+    }
+    state.core_ready.notify_waiters();
     Ok(())
 }
 
 /// Get the URL of the running core service.
+///
+/// Uses `localhost` so the packaged WKWebView can fetch it (numeric
+/// `127.0.0.1` is treated as mixed content from `tauri://localhost`).
+/// Waits briefly for bind-first publish so cold start does not fall back to a
+/// stale default port in the webview.
 #[command]
 pub async fn get_core_url(state: State<'_, AppState>) -> Result<String, String> {
-    if let Some(addr) = *state.core_addr.read().await {
-        Ok(format!("http://{}", addr))
-    } else {
-        Err("Core service not running".to_string())
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let notified = state.core_ready.notified();
+        if let Some(addr) = *state.core_addr.read().await {
+            return Ok(core_webview_url(addr));
+        }
+        let failed = *state
+            .core_start_failed
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if failed {
+            return Err("Core service not running".to_string());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("Core service not running".to_string());
+        }
+        let _ = tokio::time::timeout_at(deadline, notified).await;
     }
+}
+
+fn core_webview_url(addr: std::net::SocketAddr) -> String {
+    format!("http://localhost:{}", addr.port())
 }
 
 /// `http://localhost:port` for the practice desk. The packaged webview cannot
@@ -163,6 +193,7 @@ pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
 
 async fn core_base(state: &State<'_, AppState>) -> Result<String, String> {
     if let Some(addr) = *state.core_addr.read().await {
+        // Shell-side IPC can use the numeric loopback; either works on the host.
         Ok(format!("http://{}", addr))
     } else {
         Err("Core service not running".to_string())

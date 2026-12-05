@@ -158,4 +158,13 @@ mod tests {
         assert_eq!(config.bind_addr.port(), 0);
         assert_eq!(config.file_engine_addr, "127.0.0.1:1");
     }
+
+    #[test]
+    fn from_env_honors_aloud_bind_addr() {
+        // Debug workflow uses a non-default port (e.g. 19878).
+        std::env::set_var("ALOUD_BIND_ADDR", "127.0.0.1:19878");
+        let config = Config::from_env();
+        std::env::remove_var("ALOUD_BIND_ADDR");
+        assert_eq!(config.bind_addr, "127.0.0.1:19878".parse().unwrap());
+    }
 }
