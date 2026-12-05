@@ -129,6 +129,9 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
         setBusy(false);
         setError(null);
         void refreshStatus();
+        if (useAppStore.getState().shellPhase === 'main') {
+          useAppStore.getState().completeInShellLogin();
+        }
       } else if (state.state === 'failed') {
         stopPolling();
         setBusy(false);
@@ -243,9 +246,8 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     stopPolling();
     try {
       await getApiClient().auth.logout();
-      setLoginState(null);
-      await refreshStatus();
-      setBusy(false);
+      if (closedRef.current) return;
+      useAppStore.getState().returnToStartup();
     } catch (err) {
       setBusy(false);
       setError(err instanceof Error ? err.message : '退出登录失败');

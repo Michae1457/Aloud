@@ -28,6 +28,8 @@ export function OfficialPlayerBar() {
   const setActiveEngine = useAppStore((s) => s.setActiveEngine);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
   const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
+  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
+  const enteredViaBypass = useAppStore((s) => s.enteredViaBypass);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
   const scrobbleRef = useRef<ScrobbleSession | null>(null);
@@ -54,7 +56,12 @@ export function OfficialPlayerBar() {
   }, [setState]);
 
   // Nolan: POST /v1/listen/events/scrobble from official shell; failure must not interrupt.
+  // Unlogged bypass does not write listening history.
   useEffect(() => {
+    if (!officialLoggedIn) {
+      scrobbleRef.current = null;
+      return;
+    }
     const position = usePlaybackStore.getState().state.position;
     const flush = (endedPos: number) => {
       const session = scrobbleRef.current;
@@ -92,7 +99,7 @@ export function OfficialPlayerBar() {
     } else if (prev) {
       flush(position);
     }
-  }, [state.isPlaying, state.currentTrack]);
+  }, [officialLoggedIn, state.isPlaying, state.currentTrack]);
 
   const handlePlayPause = () =>
     runOfficial(async () => {
@@ -150,6 +157,15 @@ export function OfficialPlayerBar() {
     setActiveEngine('file');
     setCurrentView('after-hours');
   };
+
+  if (!officialLoggedIn && (enteredViaBypass || !state.currentTrack)) {
+    return (
+      <div>
+        <PlayerBarNotice />
+        <IdleOfficialBar />
+      </div>
+    );
+  }
 
   if (!state.currentTrack) {
     return (
@@ -266,6 +282,35 @@ export function OfficialPlayerBar() {
         </div>
       </div>
     </div>
+  );
+}
+
+function IdleOfficialBar() {
+  return (
+    <footer className="idle-bar" aria-label="播放">
+      <div className="idle-bar-now">
+        <div className="idle-bar-cover" />
+      </div>
+      <div className="idle-bar-transport">
+        <div className="idle-bar-row">
+          <button type="button" className="idle-bar-btn" aria-label="上一首" tabIndex={-1}>
+            <PrevIcon />
+          </button>
+          <button type="button" className="idle-bar-btn idle-bar-play" aria-label="播放" tabIndex={-1}>
+            <PlayIcon />
+          </button>
+          <button type="button" className="idle-bar-btn" aria-label="下一首" tabIndex={-1}>
+            <NextIcon />
+          </button>
+        </div>
+        <div className="idle-bar-wave-row">
+          <span className="idle-bar-time">0:00</span>
+          <div className="idle-bar-wave" />
+          <span className="idle-bar-time is-end">0:00</span>
+        </div>
+      </div>
+      <div />
+    </footer>
   );
 }
 

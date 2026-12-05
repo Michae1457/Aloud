@@ -32,6 +32,12 @@ export const OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP = '干净壳还没准备好�
 /** Auth is missing or no longer valid. The bar offers 「重新登录」, not a dialog. */
 export const LOGIN_EXPIRED_NOTICE = '登录已失效，重新登录后再用干净壳。';
 
+/**
+ * Official-catalog track is visible but not playable.
+ * Never show `unavailableReason` or the English backend sentence.
+ */
+export const OFFICIAL_TRACK_UNPLAYABLE_NOTICE = '这首在官方曲库里暂时不能播放。';
+
 /** Exact quota sentence from the engineering plan. Further official requests stop. */
 export const QUOTA_EXCEEDED_NOTICE = '额度用完，稍后再试，或改听已导入的文件。';
 
@@ -151,6 +157,12 @@ export function officialShellFeedback(error: unknown): OfficialShellFeedback | n
   }
   if (needsRelogin(error.code, error.message)) {
     return { message: LOGIN_EXPIRED_NOTICE, action: 'relogin' };
+  }
+  if (
+    error.code === 'PLAYBACK_TRACK_UNAVAILABLE' ||
+    /track is not (?:visible\/)?playable on the official catalog/i.test(error.message)
+  ) {
+    return { message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE };
   }
   if (
     error.status === 503 ||

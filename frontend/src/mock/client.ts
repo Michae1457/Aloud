@@ -12,6 +12,7 @@ import {
   ApiRequestError,
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
+  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
 } from '@/api/http';
 import {
   MOCK_TRACKS,
@@ -209,7 +210,10 @@ class MockState {
 }
 
 const mockState = new MockState();
-let mockLoggedIn = true;
+let mockLoggedIn = false;
+let mockLoginPollsLeft = 0;
+let mockQrData = '';
+const authListeners = new Set<(status: ReturnType<typeof mockAuthStatus>) => void>();
 
 function mockAuthStatus() {
   return {
@@ -220,6 +224,40 @@ function mockAuthStatus() {
     user: mockLoggedIn
       ? { userId: 1, nickname: '预览', vipType: 0 }
       : null,
+  };
+}
+
+function emitAuth() {
+  const status = mockAuthStatus();
+  authListeners.forEach((listener) => listener(status));
+}
+
+/** Deterministic stand-in for the official `qrDataUrl`. Not the design placeholder. */
+function mockQrDataUrl(): string {
+  const cells = 21;
+  let rects = '';
+  for (let y = 0; y < cells; y += 1) {
+    for (let x = 0; x < cells; x += 1) {
+      const finder =
+        (x < 7 && y < 7) || (x > 13 && y < 7) || (x < 7 && y > 13);
+      const on = finder || ((x * 3 + y * 5) % 4 === 0);
+      if (on) rects += `<rect x="${x}" y="${y}" width="1" height="1"/>`;
+    }
+  }
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cells} ${cells}" shape-rendering="crispEdges">` +
+    `<rect width="${cells}" height="${cells}" fill="#fff"/>` +
+    `<g fill="#161412">${rects}</g></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function mockQrPending() {
+  return {
+    state: 'qrPending' as const,
+    qrDataUrl: mockQrData,
+    qrKey: 'mock-qr',
+    expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    loginUrl: 'https://music.163.com',
   };
 }
 
@@ -237,19 +275,18 @@ export function createMockApiClient(): AloudApiClient {
     },
     auth: {
       getStatus: async () => mockAuthStatus(),
-      startLogin: async () => ({
-        state: 'qrPending' as const,
-        qrDataUrl:
-          'data:image/svg+xml,' +
-          encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#fff"/><text x="60" y="64" text-anchor="middle" font-size="12">mock QR</text></svg>'
-          ),
-        qrKey: 'mock-qr',
-        expiresAt: new Date(Date.now() + 120_000).toISOString(),
-        loginUrl: 'https://music.163.com',
-      }),
+      startLogin: async () => {
+        mockLoginPollsLeft = 4;
+        mockQrData = mockQrDataUrl();
+        return mockQrPending();
+      },
       waitLogin: async () => {
+        if (mockLoginPollsLeft > 0) {
+          mockLoginPollsLeft -= 1;
+          return mockQrPending();
+        }
         mockLoggedIn = true;
+        emitAuth();
         return {
           state: 'success' as const,
           user: { userId: 1, nickname: '预览', vipType: 0 },
@@ -257,6 +294,7 @@ export function createMockApiClient(): AloudApiClient {
       },
       logout: async () => {
         mockLoggedIn = false;
+        mockLoginPollsLeft = 0;
       },
       configureCredentials: async () => ({
         credentialsConfigured: true,
@@ -267,8 +305,13 @@ export function createMockApiClient(): AloudApiClient {
         keychainState: 'ready' as const,
       }),
       subscribeStatus: (callback) => {
-        queueMicrotask(() => callback(mockAuthStatus()));
-        return () => undefined;
+        authListeners.add(callback);
+        queueMicrotask(() => {
+          if (authListeners.has(callback)) callback(mockAuthStatus());
+        });
+        return () => {
+          authListeners.delete(callback);
+        };
       },
     },
     library: {
@@ -386,7 +429,7 @@ export function createMockApiClient(): AloudApiClient {
         if (track?.playable === false) {
           throw new ApiRequestError(403, {
             code: 'PLAYBACK_TRACK_UNAVAILABLE',
-            message: track.unavailableReason || 'Track is not playable on the official catalog',
+            message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
           });
         }
         if (track) {
@@ -465,7 +508,7 @@ export function createMockApiClient(): AloudApiClient {
           hasFile: false,
           fileConfirmed: false,
           playable: false,
-          unavailableReason: '版权限制',
+          unavailableReason: 'Track is not visible/playable on the official catalog',
         };
         const tracks: Track[] = filtered.slice(0, limit);
         if (tracks.length > 0 && (unplayable.title.includes(query) || q.length > 0)) {
@@ -527,7 +570,7 @@ export function createMockApiClient(): AloudApiClient {
           album: '试听',
           durationMs: 180000,
           playable: false,
-          unavailableReason: '版权限制',
+          unavailableReason: 'Track is not visible/playable on the official catalog',
         });
         return { playlistId, tracks };
       },
@@ -547,7 +590,10 @@ export function createMockApiClient(): AloudApiClient {
             album: t.album,
             durationMs: t.duration * 1000,
             playable: index !== 2,
-            unavailableReason: index === 2 ? '版权限制' : undefined,
+            unavailableReason:
+              index === 2
+                ? 'Track is not visible/playable on the official catalog'
+                : undefined,
           })),
         };
       },

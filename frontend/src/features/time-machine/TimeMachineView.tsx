@@ -12,6 +12,8 @@ import type { ListenRelationshipDto } from '@/api/client';
 import { Cover } from '@/components/ui/Cover';
 import { RecordSourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { OfficialLibraryGate } from '@/features/startup/OfficialLibraryGate';
+import { useAppStore } from '@/store/app';
 import {
   daysInMonth,
   getShanghaiDateParts,
@@ -60,6 +62,8 @@ function scaffoldMonthDays(
 }
 
 export function TimeMachineView() {
+  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
+  const overlayView = useAppStore((s) => s.overlayView);
   const today = useMemo(() => getShanghaiDateParts(), []);
   const [years, setYears] = useState<number[]>([today.year]);
   const [selectedYear, setSelectedYear] = useState(today.year);
@@ -73,6 +77,7 @@ export function TimeMachineView() {
   const [moduleHint, setModuleHint] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!officialLoggedIn) return;
     const loadYears = async () => {
       try {
         const api = getApiClient();
@@ -89,9 +94,10 @@ export function TimeMachineView() {
     };
     void loadYears();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [today.year, today.month]);
+  }, [officialLoggedIn, today.year, today.month]);
 
   useEffect(() => {
+    if (!officialLoggedIn) return;
     const loadMonths = async () => {
       try {
         const api = getApiClient();
@@ -130,9 +136,10 @@ export function TimeMachineView() {
     void loadMonths();
     // selectedMonth intentionally omitted — only re-cap when year changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedYear, today.year, today.month]);
+  }, [officialLoggedIn, selectedYear, today.year, today.month]);
 
   useEffect(() => {
+    if (!officialLoggedIn) return;
     const loadHistory = async () => {
       setLoading(true);
       setModuleHint(null);
@@ -183,7 +190,7 @@ export function TimeMachineView() {
     };
 
     void loadHistory();
-  }, [selectedYear, selectedMonth, today]);
+  }, [officialLoggedIn, selectedYear, selectedMonth, today]);
 
   const groupedByMonth = useMemo(() => {
     const groups: { key: string; year: number; month: number; days: DayHistory[] }[] =
@@ -204,6 +211,24 @@ export function TimeMachineView() {
     });
     return groups;
   }, [history]);
+
+  if (!officialLoggedIn) {
+    return (
+      <div
+        className="flex h-full flex-1 flex-col overflow-hidden"
+        data-surface="time-machine-unlogged"
+      >
+        <header className="flex-shrink-0 px-7 pt-[18px] pb-1.5">
+          <h1 className="text-[20px] font-[560] leading-none tracking-[-0.03em] text-text-primary">
+            Time Machine
+          </h1>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col justify-center overflow-auto px-7 py-5">
+          {overlayView === 'parallel-lives' ? null : <OfficialLibraryGate />}
+        </div>
+      </div>
+    );
+  }
 
   if (selectedDay) {
     return (
