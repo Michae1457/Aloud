@@ -12,6 +12,8 @@ use crate::error::EngineError;
 use crate::output::{AudioPreference, OutputInfo, OutputSlot, Pull, BACKEND_NULL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::Row;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -58,6 +60,9 @@ impl DeckId {
 pub struct EngineOptions {
     pub nolan_base: Option<String>,
     pub core_base: Option<String>,
+    /// Hayden's library sqlite (`aloud.db`). After Hours lists that catalog and
+    /// sends the asset id as `fileId`. The path stays in this file, never in the UI.
+    pub library_db: Option<PathBuf>,
     pub devices: DeviceProfile,
     pub clock: bool,
     /// `Auto` opens the default output device when the file layer is current.
@@ -69,11 +74,17 @@ impl Default for EngineOptions {
         Self {
             nolan_base: None,
             core_base: None,
+            library_db: None,
             devices: DeviceProfile::default(),
             clock: false,
             audio: AudioPreference::Auto,
         }
     }
+}
+
+/// Same default as aloud-core `Config::default`: `data_local_dir/aloud/aloud.db`.
+pub fn default_core_library_db() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("aloud").join("aloud.db"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,6 +642,22 @@ mod send_sync_tests {
     fn file_engine_is_send_and_sync() {
         assert_file_engine_send_sync();
     }
+
+    #[test]
+    fn default_library_db_matches_core_data_dir() {
+        let Some(path) = default_core_library_db() else {
+            return;
+        };
+        let text = path.display().to_string();
+        assert!(
+            text.ends_with("aloud.db"),
+            "core stores the library at data_local_dir/aloud/aloud.db, got {text}"
+        );
+        assert!(
+            text.contains(&format!("aloud{}", std::path::MAIN_SEPARATOR)),
+            "{text}"
+        );
+    }
 }
 
 impl FileEngine {
@@ -979,7 +1006,7 @@ impl FileEngine {
                 "sessionId": req.session_id,
                 "resumePositionMs": req.resume_position_ms.unwrap_or(0.0) as u64,
             });
-            post_json(base, "/v1/playback/hand-off/to-file", &body).await?;
+            notify_core_file_layer(base, &body).await?;
         }
         let deck = req.deck.unwrap_or(DeckId::A);
         let mut live = self.live.lock().await;
@@ -1100,20 +1127,21 @@ impl FileEngine {
         overwrite: bool,
     ) -> Result<EngineState, EngineError> {
         reject_stream_token(file_id)?;
+        {
+            let live = self.live.lock().await;
+            if let Some(state) = same_file_or_conflict(&live, deck, file_id, overwrite)? {
+                return Ok(state);
+            }
+        }
         let prepared = self.prepare_file(file_id).await?;
         let mut live = self.live.lock().await;
-        if live.gate.layer != "file" || !live.gate.file_transport {
-            return Err(EngineError::conflict(
-                "先经过 hand-off 进入文件层，再加载另一路。",
-            ));
+        if let Some(state) = same_file_or_conflict(&live, deck, file_id, overwrite)? {
+            return Ok(state);
         }
         let session = live
             .session
             .as_mut()
             .ok_or_else(|| EngineError::conflict("没有练习会话。"))?;
-        if session.decks[deck.index()].snap.file_id.is_some() && !overwrite {
-            return Err(EngineError::conflict("默认不覆盖正在练的那一路。"));
-        }
         let previous = session.decks[deck.index()].snap.file_id.clone();
         let mut scrobbles = Vec::new();
         if previous.is_some() {
@@ -1712,12 +1740,23 @@ impl FileEngine {
     }
 
     async fn prepare_file(&self, file_id: &str) -> Result<Prepared, EngineError> {
-        let asset = {
+        let known = {
             let live = self.live.lock().await;
-            live.assets
-                .get(file_id)
-                .cloned()
-                .ok_or_else(|| EngineError::file_missing("文件库里没有这个 fileId。"))?
+            live.assets.get(file_id).cloned()
+        };
+        let asset = match known {
+            Some(asset) => asset,
+            None => {
+                let resolved = self.resolve_library_asset(file_id).await?;
+                // A cloud placeholder may materialize later. Don't cache that miss.
+                if resolved.engine_usable
+                    && !resolved.is_placeholder
+                    && resolved.source_kind != "stream"
+                {
+                    self.register_asset(resolved.clone()).await?;
+                }
+                resolved
+            }
         };
         if asset.source_kind == "stream" || asset.path.as_deref().is_some_and(is_stream_token) {
             return Err(EngineError::stream_rejected());
@@ -1762,6 +1801,24 @@ impl FileEngine {
             analysis,
             from_cache,
         })
+    }
+
+    /// Map a Hayden library asset id onto a local path.
+    ///
+    /// The practice desk lists `GET /v1/library/assets` (core) and then calls
+    /// hand-off / load with that id. Core never sends the path to the page, and
+    /// this engine's own asset table is not filled by import.
+    async fn resolve_library_asset(&self, file_id: &str) -> Result<AssetRecord, EngineError> {
+        let Some(db) = self.opts.library_db.clone() else {
+            return Err(EngineError::file_missing("文件库里没有这个 fileId。"));
+        };
+        match read_library_asset(&db, file_id).await? {
+            Some(asset) => {
+                tracing::debug!(file_id, "resolved library asset for load-to-deck");
+                Ok(asset)
+            }
+            None => Err(EngineError::file_missing("文件库里没有这个 fileId。")),
+        }
     }
 
     async fn finish_recording(&self, live: &mut Live) -> Result<(), EngineError> {
@@ -1915,6 +1972,30 @@ fn engine_pull(live: Arc<Mutex<Live>>, src_channels: usize) -> impl FnMut(usize)
             out[..n].copy_from_slice(&rendered[..n]);
             Pull::Block(out)
         }
+    }
+}
+
+/// `Ok(Some)` means the deck already has this file (hand-off, then load).
+/// `Ok(None)` means the caller should decode and install.
+fn same_file_or_conflict(
+    live: &Live,
+    deck: DeckId,
+    file_id: &str,
+    overwrite: bool,
+) -> Result<Option<EngineState>, EngineError> {
+    if live.gate.layer != "file" || !live.gate.file_transport {
+        return Err(EngineError::conflict(
+            "先经过 hand-off 进入文件层，再加载另一路。",
+        ));
+    }
+    let session = live
+        .session
+        .as_ref()
+        .ok_or_else(|| EngineError::conflict("没有练习会话。"))?;
+    match session.decks[deck.index()].snap.file_id.as_deref() {
+        Some(current) if current == file_id => Ok(Some(view(live))),
+        Some(_) if !overwrite => Err(EngineError::conflict("默认不覆盖正在练的那一路。")),
+        _ => Ok(None),
     }
 }
 
@@ -2669,6 +2750,83 @@ async fn rehydrate(store: &Store, raw: PersistedSession) -> Result<LiveSession, 
     })
 }
 
+async fn read_library_asset(db: &Path, file_id: &str) -> Result<Option<AssetRecord>, EngineError> {
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(db)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(2));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .map_err(|err| EngineError::storage(format!("读文件库失败：{err}")))?;
+    let queried = sqlx::query(
+        "SELECT file_path, filename, title, artist, format, file_exists
+         FROM assets WHERE id = ?1",
+    )
+    .bind(file_id)
+    .fetch_optional(&pool)
+    .await;
+    pool.close().await;
+    let row = match queried {
+        Ok(row) => row,
+        Err(err) if err.to_string().contains("no such table") => return Ok(None),
+        Err(err) => return Err(EngineError::storage(format!("读文件库失败：{err}"))),
+    };
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let path: String = row.try_get(0).unwrap_or_default();
+    let filename: String = row.try_get(1).unwrap_or_default();
+    let title: Option<String> = row.try_get(2).unwrap_or(None);
+    let artist: Option<String> = row.try_get(3).unwrap_or(None);
+    let format: String = row.try_get(4).unwrap_or_else(|_| "wav".into());
+    let exists: i64 = row.try_get(5).unwrap_or(0);
+    let path = {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let stream = path.as_deref().is_some_and(is_stream_token);
+    let present = exists != 0 && path.is_some() && !stream;
+    let title = title
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if filename.trim().is_empty() {
+                file_id.to_string()
+            } else {
+                filename
+            }
+        });
+    Ok(Some(AssetRecord {
+        file_id: file_id.to_string(),
+        path,
+        title,
+        artist: artist.unwrap_or_default(),
+        source_kind: if stream {
+            "stream".into()
+        } else {
+            "file".into()
+        },
+        is_placeholder: !present,
+        engine_usable: present,
+        container: if format.trim().is_empty() {
+            "wav".into()
+        } else {
+            format
+        },
+        bpm: None,
+        musical_key: None,
+        recording_id: None,
+    }))
+}
+
 async fn load_assets(store: &Store) -> Result<HashMap<String, AssetRecord>, EngineError> {
     let mut map = HashMap::new();
     for (id, body) in store.list_assets().await? {
@@ -2757,14 +2915,64 @@ fn samples_to_ms(samples: f64) -> f64 {
     samples * 1000.0 / SAMPLE_RATE as f64
 }
 
+const PARTNER_TIMEOUT: Duration = Duration::from_millis(500);
+/// Core's hand-off stops official playback via ncm-cli, whose control calls wait up to 30s.
+const CORE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(35);
+const CORE_LAYER_TIMEOUT: Duration = Duration::from_secs(2);
+
 async fn fetch_stats(base: &str, file_id: &str) -> Result<Value, String> {
     let path = format!("/v1/listen/stats?fileId={}", url_encode(file_id));
-    let body = request_http("GET", base, &path, None).await?;
+    let body = request_http("GET", base, &path, None, PARTNER_TIMEOUT).await?;
     serde_json::from_str(&body).map_err(|err| err.to_string())
 }
 
+/// The desktop client already asks core to enter the file layer before it asks
+/// this engine to load. Repeating that hand-off runs `ncm-cli stop` again. If
+/// core is already on the file layer, skip it. Otherwise wait long enough for
+/// the stop to finish so the two layers cannot stack.
+async fn notify_core_file_layer(base: &str, body: &Value) -> Result<(), EngineError> {
+    if core_already_on_file_layer(base).await {
+        return Ok(());
+    }
+    post_json_timeout(
+        base,
+        "/v1/playback/hand-off/to-file",
+        body,
+        CORE_HANDOFF_TIMEOUT,
+    )
+    .await
+}
+
+async fn core_already_on_file_layer(base: &str) -> bool {
+    let Ok(body) = request_http("GET", base, "/v1/playback/layer", None, CORE_LAYER_TIMEOUT).await
+    else {
+        return false;
+    };
+    response_layer_is_file(&body)
+}
+
+fn response_layer_is_file(body: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    value
+        .get("data")
+        .and_then(|data| data.get("activeLayer"))
+        .and_then(|layer| layer.as_str())
+        .is_some_and(|layer| layer.eq_ignore_ascii_case("file"))
+}
+
 async fn post_json(base: &str, path: &str, body: &Value) -> Result<(), EngineError> {
-    post_raw(base, path, &body.to_string())
+    post_json_timeout(base, path, body, PARTNER_TIMEOUT).await
+}
+
+async fn post_json_timeout(
+    base: &str,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<(), EngineError> {
+    request_http("POST", base, path, Some(&body.to_string()), timeout)
         .await
         .map(|_| ())
         .map_err(|message| {
@@ -2777,7 +2985,7 @@ async fn post_json(base: &str, path: &str, body: &Value) -> Result<(), EngineErr
 }
 
 async fn post_raw(base: &str, path: &str, body: &str) -> Result<String, String> {
-    request_http("POST", base, path, Some(body)).await
+    request_http("POST", base, path, Some(body), PARTNER_TIMEOUT).await
 }
 
 async fn request_http(
@@ -2785,6 +2993,7 @@ async fn request_http(
     base: &str,
     path: &str,
     body: Option<&str>,
+    timeout: Duration,
 ) -> Result<String, String> {
     let base = base.trim_end_matches('/');
     let url = format!("{base}{path}");
@@ -2804,9 +3013,9 @@ async fn request_http(
         (hostport.clone(), 80)
     };
     let connect = tokio::net::TcpStream::connect((host.as_str(), port));
-    let mut stream = tokio::time::timeout(Duration::from_millis(500), connect)
+    let mut stream = tokio::time::timeout(timeout, connect)
         .await
-        .map_err(|_| "listen stats timed out".to_string())?
+        .map_err(|_| "本地服务没有在时限内回应".to_string())?
         .map_err(|err| err.to_string())?;
     let body = body.unwrap_or("");
     let request = format!(
@@ -2818,9 +3027,9 @@ async fn request_http(
         .await
         .map_err(|err| err.to_string())?;
     let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_millis(500), stream.read_to_end(&mut buf))
+    let _ = tokio::time::timeout(timeout, stream.read_to_end(&mut buf))
         .await
-        .map_err(|_| "listen stats timed out".to_string())?
+        .map_err(|_| "本地服务没有在时限内回应".to_string())?
         .map_err(|err| err.to_string())?;
     let text = String::from_utf8_lossy(&buf).to_string();
     let (head, resp) = text.split_once("\r\n\r\n").unwrap_or(("", text.as_str()));
