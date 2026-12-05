@@ -37,7 +37,7 @@ Mock mode is **opt-in only**: `NEXT_PUBLIC_USE_MOCK=true`. It is not the live pa
 - Commands are request-response. Official progress is `GET /v1/official-player/state` (polled while a session is playing or paused). Core root `/ws` still applies `official-player.state` when a frame arrives. File-engine progress stays on its own `/v1/ws` (+ `/v1/engine/state`). Do not collapse the two sockets.
 - `POST /v1/official-player/play` sends `originalId` when the client already has it. Desktop IPC is preferred; otherwise HTTP.
 - 503 not-ready and `LAYER_CONFLICT` stay on the canvas (one line and the next step). Official play is not started while the file layer is active.
-- The official player bar calls `seek`, `previous`, `next`, and the volume fader on `/v1/official-player`. Quiet Room search, 歌单, 每日推荐, and lyrics call `/v1/catalog/*` only while logged in. Unplayable tracks stay visible and are not enqueued. Quota stops further official requests. `POST /v1/listen/official-import` stays unwired.
+- The official player bar calls `seek`, `previous`, `next`, and the volume fader on `/v1/official-player`. Quiet Room search, 歌单, 每日推荐, and lyrics call `/v1/catalog/*` only while logged in. Catalog list `playable=false` is advisory (still shown); official play/queue may still be attempted — final entitlement is `ncm-cli play`. Quota stops further official requests. `POST /v1/listen/official-import` stays unwired.
 
 ## Key `/v1` surfaces used
 
