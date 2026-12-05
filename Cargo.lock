@@ -65,7 +65,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "aloud"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aloud-core",
  "aloud-types",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aloud-library",
  "aloud-official",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-file-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-library"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aloud-types",
  "anyhow",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-official"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "aloud-types",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-playback"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aloud-library",
  "aloud-official",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "aloud-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
