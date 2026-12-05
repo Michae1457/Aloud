@@ -75,6 +75,7 @@ import {
 import type {
   AssetListDto,
   AuthStatusDto,
+  CredentialsConfigResponseDto,
   CatalogSearchResponseDto,
   DailyRecommendResponseDto,
   FileEngineStateDto,
@@ -175,6 +176,18 @@ export interface AuthApi {
   waitLogin(): Promise<LoginStateDto>;
   /** POST /v1/auth/logout */
   logout(): Promise<void>;
+  /**
+   * POST /v1/auth/credentials — localhost-only paste-once into OS keychain.
+   * Values are not returned and must not be logged by callers.
+   */
+  configureCredentials(
+    appId: string,
+    privateKey: string
+  ): Promise<import('./contracts').CredentialsConfigResponseDto>;
+  /** POST /v1/auth/credentials/probe — re-probe keychain after Allow. */
+  probeCredentials(): Promise<
+    import('./contracts').CredentialsConfigResponseDto
+  >;
   /** Subscribe to core WS `auth.status` (optional live refresh). */
   subscribeStatus(callback: (status: AuthStatusDto) => void): () => void;
 }
@@ -1064,6 +1077,20 @@ export async function createApiClient(
     },
     async logout() {
       await corePost(core, '/v1/auth/logout', {});
+    },
+    async configureCredentials(appId, privateKey) {
+      return await corePost<CredentialsConfigResponseDto>(
+        core,
+        '/v1/auth/credentials',
+        { appId, privateKey }
+      );
+    },
+    async probeCredentials() {
+      return await corePost<CredentialsConfigResponseDto>(
+        core,
+        '/v1/auth/credentials/probe',
+        {}
+      );
     },
     subscribeStatus(callback) {
       let active = true;

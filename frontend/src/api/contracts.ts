@@ -117,15 +117,26 @@ export type AuthUserDto = {
   vipType: number;
 };
 
+/** Keychain probe for official AppID/PrivateKey slots. */
+export type KeychainProbeStateDto = 'ready' | 'empty' | 'unavailable';
+
 export type AuthStatusDto = {
   loggedIn?: boolean;
   user?: AuthUserDto | null;
   expiresAt?: string | null;
   credentialsConfigured?: boolean;
+  /** `ready` | `empty` | `unavailable` — distinguishes missing vs ACL/timeout. */
+  keychainState?: KeychainProbeStateDto;
   /** Legacy / loose fields some callers still check. */
   authenticated?: boolean;
   nickname?: string;
   displayName?: string;
+};
+
+/** POST /v1/auth/credentials and /v1/auth/credentials/probe — never returns secrets. */
+export type CredentialsConfigResponseDto = {
+  credentialsConfigured: boolean;
+  keychainState: KeychainProbeStateDto;
 };
 
 /** Tagged login flow state from POST /v1/auth/login/start and GET /v1/auth/login/wait. */

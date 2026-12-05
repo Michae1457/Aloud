@@ -6,7 +6,7 @@
 
 use crate::credentials::CredentialStore;
 use crate::ncm_cli::{LoginCheck, NcmCli};
-use aloud_types::{AuthError, AuthStatus, LoginState, UserInfo};
+use aloud_types::{AuthError, AuthStatus, KeychainProbeState, LoginState, UserInfo};
 use chrono::Utc;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -67,8 +67,8 @@ impl AuthService {
 
     /// Get current authentication status (reflects real ncm-cli login state).
     pub async fn status(&self) -> AuthStatus {
-        let credentials_configured =
-            self.credentials.keychain_available() && self.credentials.has_app_credentials();
+        let keychain_state = self.credentials.probe_state();
+        let credentials_configured = keychain_state == KeychainProbeState::Ready;
 
         if !credentials_configured {
             return AuthStatus {
@@ -76,6 +76,7 @@ impl AuthService {
                 user: None,
                 expires_at: None,
                 credentials_configured: false,
+                keychain_state,
             };
         }
 
@@ -87,6 +88,7 @@ impl AuthService {
                     user: None,
                     expires_at: None,
                     credentials_configured,
+                    keychain_state,
                 };
             }
         };
@@ -102,6 +104,7 @@ impl AuthService {
                     user: user.or(cached),
                     expires_at: None,
                     credentials_configured,
+                    keychain_state,
                 }
             }
             Ok(LoginCheck::Expired { .. }) => AuthStatus {
@@ -109,23 +112,24 @@ impl AuthService {
                 user: None,
                 expires_at: None,
                 credentials_configured,
+                keychain_state,
             },
             Ok(_) | Err(_) => AuthStatus {
                 logged_in: false,
                 user: None,
                 expires_at: None,
                 credentials_configured,
+                keychain_state,
             },
         }
     }
 
     /// Start official QR login via ncm-cli.
     pub async fn start_login(&self) -> Result<LoginState, AuthError> {
-        if !self.credentials.keychain_available() {
-            return Err(AuthError::CredentialsMissing);
-        }
-        if !self.credentials.has_app_credentials() {
-            return Err(AuthError::CredentialsMissing);
+        match self.credentials.probe_state() {
+            KeychainProbeState::Unavailable => return Err(AuthError::KeychainUnavailable),
+            KeychainProbeState::Empty => return Err(AuthError::CredentialsMissing),
+            KeychainProbeState::Ready => {}
         }
 
         let cli = self.require_cli().await?;
@@ -295,7 +299,10 @@ mod tests {
         let _ = service.credentials.probe_at_startup();
         let result = service.start_login().await;
 
-        assert!(matches!(result, Err(AuthError::CredentialsMissing)));
+        assert!(matches!(
+            result,
+            Err(AuthError::CredentialsMissing) | Err(AuthError::KeychainUnavailable)
+        ));
     }
 
     #[tokio::test]

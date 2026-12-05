@@ -5,6 +5,27 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Outcome of the OS keychain probe for official AppID/PrivateKey slots.
+///
+/// Distinct from login state: this only describes whether the keychain is
+/// readable and whether the documented credential slots are present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeychainProbeState {
+    /// Keychain readable and AppID/PrivateKey slots are present.
+    Ready,
+    /// Keychain readable but AppID/PrivateKey slots are missing.
+    Empty,
+    /// Keychain denied, timed out, or otherwise unreadable.
+    Unavailable,
+}
+
+impl Default for KeychainProbeState {
+    fn default() -> Self {
+        Self::Empty
+    }
+}
+
 /// Authentication status response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,8 +38,35 @@ pub struct AuthStatus {
     /// When the session expires (if logged in).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
-    /// Whether AppID/PrivateKey are configured.
+    /// Whether AppID/PrivateKey are configured (`keychain_state == ready`).
     pub credentials_configured: bool,
+    /// Keychain probe outcome: `ready` | `empty` | `unavailable`.
+    #[serde(default)]
+    pub keychain_state: KeychainProbeState,
+}
+
+/// Localhost-only request to store AppID/PrivateKey in the OS keychain.
+///
+/// Values must never be logged or returned in responses.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigureCredentialsRequest {
+    /// NetEase Open Platform App ID (written to keychain only).
+    pub app_id: String,
+    /// NetEase Open Platform Private Key (written to keychain only).
+    pub private_key: String,
+}
+
+/// Response after configuring credentials or re-probing the keychain.
+///
+/// Never includes secret values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialsConfigResponse {
+    /// Whether AppID/PrivateKey are configured after the operation.
+    pub credentials_configured: bool,
+    /// Keychain probe outcome: `ready` | `empty` | `unavailable`.
+    pub keychain_state: KeychainProbeState,
 }
 
 /// User information from NetEase account.
@@ -150,10 +198,23 @@ mod tests {
             user: None,
             expires_at: None,
             credentials_configured: false,
+            keychain_state: KeychainProbeState::Empty,
         };
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.contains("loggedIn"));
         assert!(json.contains("credentialsConfigured"));
+        assert!(json.contains("keychainState"));
+        assert!(json.contains("empty"));
+    }
+
+    #[test]
+    fn test_keychain_probe_state_serialization() {
+        let ready = serde_json::to_string(&KeychainProbeState::Ready).unwrap();
+        let empty = serde_json::to_string(&KeychainProbeState::Empty).unwrap();
+        let unavailable = serde_json::to_string(&KeychainProbeState::Unavailable).unwrap();
+        assert_eq!(ready, r#""ready""#);
+        assert_eq!(empty, r#""empty""#);
+        assert_eq!(unavailable, r#""unavailable""#);
     }
 
     #[test]

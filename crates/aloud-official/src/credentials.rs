@@ -6,8 +6,13 @@
 //!
 //! Startup must fail-fast if keychain access is denied or would block
 //! (e.g. SecKeychainFindGenericPassword hanging on a permission prompt).
+//!
+//! Documented keychain slots (names only — never commit values):
+//! - service: `com.aloud.app`
+//! - account: `netease_app_id`
+//! - account: `netease_private_key`
 
-use aloud_types::{AppCredentials, AuthError, AuthTokens};
+use aloud_types::{AppCredentials, AuthError, AuthTokens, KeychainProbeState};
 use chrono::{DateTime, Utc};
 use keyring::Entry;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,9 +68,29 @@ impl CredentialStore {
         }
     }
 
+    /// Documented keychain service name (public name only).
+    pub fn service_name() -> &'static str {
+        SERVICE_NAME
+    }
+
     /// Whether the OS keychain is reachable (false after deny/timeout).
     pub fn keychain_available(&self) -> bool {
         self.keychain_available.load(Ordering::SeqCst)
+    }
+
+    /// Current probe outcome without secret values.
+    pub fn probe_state(&self) -> KeychainProbeState {
+        if !self.probed.load(Ordering::SeqCst) {
+            return KeychainProbeState::Empty;
+        }
+        if !self.keychain_available() {
+            return KeychainProbeState::Unavailable;
+        }
+        if self.credentials_present.load(Ordering::SeqCst) {
+            KeychainProbeState::Ready
+        } else {
+            KeychainProbeState::Empty
+        }
     }
 
     /// Probe keychain once at startup with a hard timeout.
@@ -74,17 +99,20 @@ impl CredentialStore {
     /// the HTTP/WS bring-up. Non-official features remain available.
     pub fn probe_at_startup(&self) -> KeychainProbeResult {
         if self.probed.swap(true, Ordering::SeqCst) {
-            return if self.keychain_available() {
-                if self.credentials_present.load(Ordering::SeqCst) {
-                    KeychainProbeResult::Ready
-                } else {
-                    KeychainProbeResult::Empty
-                }
-            } else {
-                KeychainProbeResult::Unavailable
-            };
+            return KeychainProbeResult::from_state(self.probe_state());
         }
+        self.run_probe()
+    }
 
+    /// Force a fresh keychain probe (after the user grants Keychain Allow).
+    pub fn reprobe(&self) -> KeychainProbeResult {
+        self.probed.store(false, Ordering::SeqCst);
+        self.keychain_available.store(true, Ordering::SeqCst);
+        self.credentials_present.store(false, Ordering::SeqCst);
+        self.probe_at_startup()
+    }
+
+    fn run_probe(&self) -> KeychainProbeResult {
         let service = self.service_name.clone();
         let (tx, rx) = mpsc::channel();
 
@@ -133,33 +161,29 @@ impl CredentialStore {
 
     /// Check if app credentials are configured.
     pub fn has_app_credentials(&self) -> bool {
-        if !self.keychain_available() {
-            return false;
-        }
-        if self.probed.load(Ordering::SeqCst) {
-            return self.credentials_present.load(Ordering::SeqCst);
-        }
-        self.get_app_credentials().is_ok()
+        matches!(self.probe_state(), KeychainProbeState::Ready)
+            || (!self.probed.load(Ordering::SeqCst) && self.get_app_credentials().is_ok())
     }
 
     /// Get app credentials from keychain.
     pub fn get_app_credentials(&self) -> Result<AppCredentials, AuthError> {
-        if !self.keychain_available() {
-            return Err(AuthError::CredentialsMissing);
+        if self.probed.load(Ordering::SeqCst) && !self.keychain_available() {
+            return Err(AuthError::KeychainUnavailable);
         }
 
         let app_id = self
             .get_secret_timed(APP_ID_KEY)
-            .map_err(|_| AuthError::CredentialsMissing)?;
+            .map_err(|e| map_keyring_read_error(e))?;
         let private_key = self
             .get_secret_timed(PRIVATE_KEY_KEY)
-            .map_err(|_| AuthError::CredentialsMissing)?;
+            .map_err(|e| map_keyring_read_error(e))?;
 
         if app_id.is_empty() || private_key.is_empty() {
             return Err(AuthError::CredentialsMissing);
         }
 
         self.credentials_present.store(true, Ordering::SeqCst);
+        self.keychain_available.store(true, Ordering::SeqCst);
         Ok(AppCredentials {
             app_id,
             private_key,
@@ -167,15 +191,21 @@ impl CredentialStore {
     }
 
     /// Store app credentials in keychain.
+    ///
+    /// Attempts the write even after a prior Unavailable probe so the user can
+    /// provision after granting Keychain Allow without restarting the process.
     pub fn set_app_credentials(&self, credentials: &AppCredentials) -> Result<(), AuthError> {
-        if !self.keychain_available() {
+        if credentials.app_id.trim().is_empty() || credentials.private_key.trim().is_empty() {
             return Err(AuthError::CredentialsInvalid);
         }
-        self.set_secret(APP_ID_KEY, &credentials.app_id)
-            .map_err(|_| AuthError::CredentialsInvalid)?;
-        self.set_secret(PRIVATE_KEY_KEY, &credentials.private_key)
-            .map_err(|_| AuthError::CredentialsInvalid)?;
 
+        self.set_secret(APP_ID_KEY, credentials.app_id.trim())
+            .map_err(|e| map_keyring_write_error(e))?;
+        self.set_secret(PRIVATE_KEY_KEY, credentials.private_key.trim())
+            .map_err(|e| map_keyring_write_error(e))?;
+
+        self.probed.store(true, Ordering::SeqCst);
+        self.keychain_available.store(true, Ordering::SeqCst);
         self.credentials_present.store(true, Ordering::SeqCst);
         info!("App credentials stored in keychain");
         Ok(())
@@ -326,6 +356,24 @@ pub enum KeychainProbeResult {
     Unavailable,
 }
 
+impl KeychainProbeResult {
+    pub fn as_state(self) -> KeychainProbeState {
+        match self {
+            Self::Ready => KeychainProbeState::Ready,
+            Self::Empty => KeychainProbeState::Empty,
+            Self::Unavailable => KeychainProbeState::Unavailable,
+        }
+    }
+
+    fn from_state(state: KeychainProbeState) -> Self {
+        match state {
+            KeychainProbeState::Ready => Self::Ready,
+            KeychainProbeState::Empty => Self::Empty,
+            KeychainProbeState::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum ProbeOutcome {
     HasCredentials,
@@ -348,6 +396,20 @@ fn probe_keychain_blocking(service: &str) -> ProbeOutcome {
         Ok(v) if !v.is_empty() && !app_id.is_empty() => ProbeOutcome::HasCredentials,
         Ok(_) | Err(keyring::Error::NoEntry) => ProbeOutcome::Missing,
         Err(_) => ProbeOutcome::Denied,
+    }
+}
+
+fn map_keyring_read_error(err: keyring::Error) -> AuthError {
+    match err {
+        keyring::Error::NoEntry => AuthError::CredentialsMissing,
+        _ => AuthError::KeychainUnavailable,
+    }
+}
+
+fn map_keyring_write_error(err: keyring::Error) -> AuthError {
+    match err {
+        keyring::Error::NoEntry => AuthError::CredentialsInvalid,
+        _ => AuthError::KeychainUnavailable,
     }
 }
 
@@ -384,5 +446,22 @@ mod tests {
             result,
             KeychainProbeResult::Empty | KeychainProbeResult::Unavailable
         ));
+    }
+
+    #[test]
+    fn reprobe_resets_and_runs_again() {
+        let store = CredentialStore::with_service_name("com.aloud.test.reprobe");
+        let first = store.probe_at_startup();
+        let second = store.reprobe();
+        assert_eq!(first.as_state(), store.probe_state());
+        assert!(matches!(
+            second,
+            KeychainProbeResult::Empty | KeychainProbeResult::Unavailable
+        ));
+    }
+
+    #[test]
+    fn service_name_is_documented_constant() {
+        assert_eq!(CredentialStore::service_name(), "com.aloud.app");
     }
 }

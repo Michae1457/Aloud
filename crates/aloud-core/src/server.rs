@@ -71,7 +71,12 @@ impl Server {
         info!("aloud-core listening on http://{}", addr);
         info!("WebSocket available at ws://{}/ws", addr);
 
-        axum::serve(listener, app)
+        // ConnectInfo is required so localhost-only credential routes can reject
+        // non-loopback clients even when CORS is open.
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
             .with_graceful_shutdown(shutdown_signal())
             .await?;
 

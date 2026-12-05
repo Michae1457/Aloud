@@ -7,13 +7,21 @@ import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
 import {
   AUTH_CORE_NOT_RUNNING,
+  AUTH_CREDENTIALS_MISSING_NOTICE,
+  AUTH_CREDENTIALS_SAVE_FAILED,
+  AUTH_CREDENTIALS_SAVED_NOTICE,
+  AUTH_KEYCHAIN_UNAVAILABLE_NOTICE,
   AUTH_LOGIN_UNAVAILABLE,
   AUTH_QR_LOAD_FAILED,
   AUTH_STATUS_UNAVAILABLE,
   getApiClient,
   officialAuthErrorMessage,
 } from '@/api';
-import type { AuthStatusDto, LoginStateDto } from '@/api/contracts';
+import type {
+  AuthStatusDto,
+  KeychainProbeStateDto,
+  LoginStateDto,
+} from '@/api/contracts';
 
 const THEMES: { id: Theme; label: string; color: string }[] = [
   { id: 'ivory', label: '象牙（默认）', color: '#e6d9c4' },
@@ -24,6 +32,22 @@ const THEMES: { id: Theme; label: string; color: string }[] = [
 interface SettingsPanelProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+function resolveKeychainState(
+  status: AuthStatusDto | null
+): KeychainProbeStateDto | null {
+  if (!status) return null;
+  if (
+    status.keychainState === 'ready' ||
+    status.keychainState === 'empty' ||
+    status.keychainState === 'unavailable'
+  ) {
+    return status.keychainState;
+  }
+  if (status.credentialsConfigured === true) return 'ready';
+  if (status.credentialsConfigured === false) return 'empty';
+  return null;
 }
 
 export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
@@ -37,7 +61,10 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const [loginState, setLoginState] = useState<LoginStateDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [coreDown, setCoreDown] = useState(false);
+  const [appIdDraft, setAppIdDraft] = useState('');
+  const [privateKeyDraft, setPrivateKeyDraft] = useState('');
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const closedRef = useRef(false);
@@ -47,6 +74,11 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
+  }, []);
+
+  const clearCredentialDrafts = useCallback(() => {
+    setAppIdDraft('');
+    setPrivateKeyDraft('');
   }, []);
 
   const probeCoreDown = useCallback(async (): Promise<boolean> => {
@@ -60,18 +92,22 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     }
   }, []);
 
+  const applyStatus = useCallback((next: AuthStatusDto) => {
+    setStatus(next);
+    setStatusPhase('ready');
+    setCoreDown(false);
+    if (next.loggedIn) {
+      setLoginState(null);
+      stopPolling();
+    }
+  }, [stopPolling]);
+
   const refreshStatus = useCallback(async () => {
     try {
       const next = await getApiClient().auth.getStatus();
       if (closedRef.current) return;
-      setStatus(next);
-      setStatusPhase('ready');
+      applyStatus(next);
       setError(null);
-      setCoreDown(false);
-      if (next.loggedIn) {
-        setLoginState(null);
-        stopPolling();
-      }
     } catch (err) {
       if (closedRef.current) return;
       setStatus(null);
@@ -82,7 +118,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       }
       setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
     }
-  }, [probeCoreDown, stopPolling]);
+  }, [applyStatus, probeCoreDown]);
 
   const handleLoginState = useCallback(
     (state: LoginStateDto) => {
@@ -123,6 +159,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     if (!isOpen) {
       closedRef.current = true;
       stopPolling();
+      clearCredentialDrafts();
       return;
     }
 
@@ -130,21 +167,19 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     let unsub: (() => void) | undefined;
 
     void (async () => {
-      // Reset login UI when opening (async so we avoid sync setState-in-effect lint).
       setLoginState(null);
       setBusy(false);
       setError(null);
+      setNotice(null);
       setCoreDown(false);
       setStatusPhase('loading');
+      clearCredentialDrafts();
 
       try {
         const next = await getApiClient().auth.getStatus();
         if (closedRef.current) return;
-        setStatus(next);
-        setStatusPhase('ready');
+        applyStatus(next);
         setError(null);
-        setCoreDown(false);
-        if (next.loggedIn) setLoginState(null);
       } catch (err) {
         if (closedRef.current) return;
         setStatus(null);
@@ -159,13 +194,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       try {
         unsub = getApiClient().auth.subscribeStatus((next) => {
           if (closedRef.current) return;
-          setStatus(next);
-          setStatusPhase('ready');
-          setCoreDown(false);
-          if (next.loggedIn) {
-            setLoginState(null);
-            stopPolling();
-          }
+          applyStatus(next);
         });
       } catch {
         // HTTP status above is enough when WS is unavailable
@@ -177,11 +206,12 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       stopPolling();
       unsub?.();
     };
-  }, [isOpen, probeCoreDown, stopPolling]);
+  }, [applyStatus, clearCredentialDrafts, isOpen, probeCoreDown, stopPolling]);
 
   const handleStartLogin = async () => {
     setBusy(true);
     setError(null);
+    setNotice(null);
     stopPolling();
     try {
       const state = await getApiClient().auth.startLogin();
@@ -209,6 +239,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const handleLogout = async () => {
     setBusy(true);
     setError(null);
+    setNotice(null);
     stopPolling();
     try {
       await getApiClient().auth.logout();
@@ -221,13 +252,85 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     }
   };
 
+  const handleProbeKeychain = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await getApiClient().auth.probeCredentials();
+      if (closedRef.current) return;
+      setStatus((prev) => ({
+        ...(prev ?? {}),
+        credentialsConfigured: result.credentialsConfigured,
+        keychainState: result.keychainState,
+        loggedIn: prev?.loggedIn,
+        user: prev?.user ?? null,
+      }));
+      setStatusPhase('ready');
+      if (result.keychainState === 'unavailable') {
+        setError(AUTH_KEYCHAIN_UNAVAILABLE_NOTICE);
+      }
+      setBusy(false);
+    } catch (err) {
+      setBusy(false);
+      if (await probeCoreDown()) {
+        setError(AUTH_CORE_NOT_RUNNING);
+      } else {
+        setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
+      }
+    }
+  };
+
+  const handleSaveCredentials = async () => {
+    const appId = appIdDraft.trim();
+    const privateKey = privateKeyDraft.trim();
+    if (!appId || !privateKey) {
+      setError(AUTH_CREDENTIALS_MISSING_NOTICE);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await getApiClient().auth.configureCredentials(
+        appId,
+        privateKey
+      );
+      // Clear drafts immediately so secrets do not linger in React state.
+      clearCredentialDrafts();
+      if (closedRef.current) return;
+      setStatus((prev) => ({
+        ...(prev ?? {}),
+        credentialsConfigured: result.credentialsConfigured,
+        keychainState: result.keychainState,
+        loggedIn: prev?.loggedIn,
+        user: prev?.user ?? null,
+      }));
+      setStatusPhase('ready');
+      setNotice(AUTH_CREDENTIALS_SAVED_NOTICE);
+      setBusy(false);
+    } catch (err) {
+      clearCredentialDrafts();
+      setBusy(false);
+      if (await probeCoreDown()) {
+        setError(AUTH_CORE_NOT_RUNNING);
+      } else {
+        setError(officialAuthErrorMessage(err, AUTH_CREDENTIALS_SAVE_FAILED));
+      }
+    }
+  };
+
   if (!isOpen) return null;
 
   const loggedIn = Boolean(status?.loggedIn);
   const nickname =
     status?.user?.nickname || status?.nickname || status?.displayName || null;
   const qrPending = loginState?.state === 'qrPending' ? loginState : null;
-  const credentialsBlocked = status?.credentialsConfigured === false;
+  const keychainState = resolveKeychainState(status);
+  const credentialsReady = keychainState === 'ready';
+  const credentialsEmpty = keychainState === 'empty';
+  const keychainUnavailable = keychainState === 'unavailable';
+  const canLogin = credentialsReady && !busy;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
@@ -297,11 +400,87 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
               </div>
 
               {error && <p className="text-xs text-text-muted">{error}</p>}
+              {notice && !error && (
+                <p className="text-xs text-accent">{notice}</p>
+              )}
 
-              {credentialsBlocked && (
+              {credentialsEmpty && (
                 <p className="text-xs text-text-muted">
-                  官方凭证未配置，无法开始登录。
+                  {AUTH_CREDENTIALS_MISSING_NOTICE}
                 </p>
+              )}
+
+              {keychainUnavailable && !error && (
+                <p className="text-xs text-text-muted">
+                  {AUTH_KEYCHAIN_UNAVAILABLE_NOTICE}
+                </p>
+              )}
+
+              {(credentialsEmpty || keychainUnavailable) && (
+                <div className="space-y-2">
+                  {credentialsEmpty && (
+                    <>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-text-secondary">
+                          AppID（仅写入本机钥匙串）
+                        </span>
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={appIdDraft}
+                          disabled={busy}
+                          onChange={(e) => setAppIdDraft(e.target.value)}
+                          className="w-full rounded-md bg-bg-elevated border border-border px-2 py-1.5 text-sm text-text-primary"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-text-secondary">
+                          PrivateKey（仅写入本机钥匙串）
+                        </span>
+                        <textarea
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={privateKeyDraft}
+                          disabled={busy}
+                          onChange={(e) => setPrivateKeyDraft(e.target.value)}
+                          rows={3}
+                          className="w-full rounded-md bg-bg-elevated border border-border px-2 py-1.5 text-sm text-text-primary font-mono"
+                        />
+                      </label>
+                      <p className="text-[11px] text-text-muted">
+                        钥匙串 service <code>com.aloud.app</code> · accounts{' '}
+                        <code>netease_app_id</code> /{' '}
+                        <code>netease_private_key</code>
+                        。不会写入仓库或日志。
+                      </p>
+                    </>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {credentialsEmpty && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={
+                          busy ||
+                          !appIdDraft.trim() ||
+                          !privateKeyDraft.trim()
+                        }
+                        onClick={() => void handleSaveCredentials()}
+                      >
+                        写入钥匙串
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void handleProbeKeychain()}
+                    >
+                      重新检测
+                    </Button>
+                  </div>
+                </div>
               )}
 
               {qrPending && (
@@ -358,7 +537,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={busy || credentialsBlocked}
+                    disabled={!canLogin}
                     onClick={() => void handleStartLogin()}
                   >
                     {qrPending ? '刷新二维码' : '扫码登录'}
