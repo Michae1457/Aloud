@@ -181,6 +181,8 @@ export const AUTH_STATUS_UNAVAILABLE = '无法读取官方登录状态';
 export const AUTH_LOGIN_UNAVAILABLE = '无法开始官方登录，请再试一次。';
 export const AUTH_CREDENTIALS_MISSING_NOTICE = '官方凭证未配置，无法开始登录。';
 export const AUTH_QR_LOAD_FAILED = '二维码没有加载出来，请再试一次。';
+/** Packaged shell could not reach the in-process aloud-core listener. */
+export const AUTH_CORE_NOT_RUNNING = '本机核心未启动';
 
 /** WebKit's message when it refuses the request. Not an official-login result. */
 const BROWSER_TRANSPORT =

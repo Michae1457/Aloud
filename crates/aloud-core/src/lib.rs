@@ -16,5 +16,5 @@ pub mod state;
 pub mod ws;
 
 pub use config::Config;
-pub use server::Server;
+pub use server::{bind_with_fallback, probe_core_health, Server};
 pub use state::AppState;
