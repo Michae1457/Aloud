@@ -12,7 +12,6 @@ import {
   ApiRequestError,
   OFFICIAL_IMPORT_NEXT_STEP,
   OFFICIAL_IMPORT_PENDING,
-  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
 } from '@/api/http';
 import {
   MOCK_TRACKS,
@@ -389,7 +388,7 @@ export function createMockApiClient(): AloudApiClient {
         const upcoming = mockState.queue.find(
           (item) => item.track.id !== mockState.playbackState.currentTrack?.id
         );
-        if (!upcoming || upcoming.track.playable === false) return;
+        if (!upcoming) return;
         mockState.updatePlayback({
           currentTrack: upcoming.track,
           isPlaying: true,
@@ -407,8 +406,9 @@ export function createMockApiClient(): AloudApiClient {
       },
       playTrack: async (trackId) => {
         await delay();
+        // List playable=false is advisory — mock still switches to the track.
         const track = MOCK_TRACKS.find(t => t.id === trackId);
-        if (!track || track.playable === false) return;
+        if (!track) return;
         mockState.updatePlayback({
           currentTrack: track,
           isPlaying: true,
@@ -426,12 +426,6 @@ export function createMockApiClient(): AloudApiClient {
       addToQueue: async (trackId) => {
         await delay();
         const track = MOCK_TRACKS.find(t => t.id === trackId);
-        if (track?.playable === false) {
-          throw new ApiRequestError(403, {
-            code: 'PLAYBACK_TRACK_UNAVAILABLE',
-            message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
-          });
-        }
         if (track) {
           const newItem: QueueItem = {
             id: `queue-${Date.now()}`,

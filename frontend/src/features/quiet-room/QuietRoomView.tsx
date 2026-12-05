@@ -281,7 +281,7 @@ export function QuietRoomView() {
   };
 
   const runTransport = async (track: Track, action: 'play' | 'queue') => {
-    if (!isOfficialTrackPlayable(track)) return;
+    // List playable=false is advisory — still attempt official play/queue.
     if (quotaStopped) {
       setPlayerNotice(QUOTA_EXCEEDED_NOTICE, null);
       return;
@@ -839,7 +839,7 @@ function Queue({
               track={item.track}
               isActive={item.track.id === currentTrackId}
               onClick={() => {
-                if (isOfficialTrackPlayable(item.track)) onPlay(item.track);
+                onPlay(item.track);
               }}
               size="sm"
             />
@@ -1024,45 +1024,44 @@ function OfficialTrackRow({
   onTeach: (track: Track) => void;
   onLoadToDeck: (track: Track) => void;
 }) {
-  const playable = isOfficialTrackPlayable(track);
+  // Advisory list signal only — still offer play/queue so official play can be attempted.
+  const listLooksPlayable = isOfficialTrackPlayable(track);
   return (
     <div
       className={clsx(
-        'group flex items-center gap-3 rounded-lg p-3 transition-colors',
-        playable ? 'hover:bg-bg-hover' : 'opacity-70'
+        'group flex items-center gap-3 rounded-lg p-3 transition-colors hover:bg-bg-hover',
+        !listLooksPlayable && 'opacity-70'
       )}
     >
       <Cover src={track.coverUrl} alt={track.title} size="md" title={track.title} />
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-text-primary">{track.title}</div>
         <div className="truncate text-sm text-text-secondary">{track.artist}</div>
-        {!playable ? (
+        {!listLooksPlayable ? (
           <p className="mt-0.5 text-xs text-text-tertiary">{OFFICIAL_TRACK_UNPLAYABLE_NOTICE}</p>
         ) : null}
       </div>
-      {playable ? (
+      {listLooksPlayable ? (
         <SourceBadge source={track.source} hasFile={track.fileConfirmed} />
       ) : null}
-      {playable && (
-        <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-          <Button type="button" variant="ghost" size="sm" onClick={() => onPlay(track)}>
-            播放
+      <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <Button type="button" variant="ghost" size="sm" onClick={() => onPlay(track)}>
+          播放
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => onEnqueue(track)}>
+          添加
+        </Button>
+        {!track.fileConfirmed && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => onTeach(track)}>
+            听结构
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onEnqueue(track)}>
-            添加
+        )}
+        {track.fileConfirmed && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => onLoadToDeck(track)}>
+            放到 A 盘练
           </Button>
-          {!track.fileConfirmed && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => onTeach(track)}>
-              听结构
-            </Button>
-          )}
-          {track.fileConfirmed && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => onLoadToDeck(track)}>
-              放到 A 盘练
-            </Button>
-          )}
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

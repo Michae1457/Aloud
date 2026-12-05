@@ -73,7 +73,7 @@ pub enum ErrorCode {
     QuotaRateLimited,
 
     // === Playback Errors (PLAYBACK_*) ===
-    /// Track is not playable (rights, region, etc.).
+    /// Official play/queue failed (CLI/player denied). Not for catalog list signals.
     PlaybackTrackUnavailable,
     /// No active playback session.
     PlaybackNoSession,

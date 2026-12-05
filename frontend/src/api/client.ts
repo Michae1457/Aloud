@@ -30,7 +30,6 @@ import {
   OFFICIAL_IMPORT_PENDING,
   OFFICIAL_PLAYBACK_NOT_READY,
   OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
-  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
   QUOTA_EXCEEDED_NOTICE,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
@@ -808,13 +807,8 @@ export async function createApiClient(
     },
     async playTrack(trackId, originalId) {
       if (!trackId) return;
-      const cached = trackCache.get(trackId);
-      if (cached?.playable === false) {
-        throw new ApiRequestError(403, {
-          code: 'PLAYBACK_TRACK_UNAVAILABLE',
-          message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
-        });
-      }
+      // Catalog list playable=false is advisory only — attempt official play.
+      // Actual PLAYBACK_TRACK_UNAVAILABLE from core maps to Chinese notice via officialShellFeedback.
       await assertOfficialPlayAllowed();
       await officialPlayerPost('play', officialPlayBody(trackId, originalId));
       await settleOfficialState();
@@ -876,12 +870,7 @@ export async function createApiClient(
           message: '找不到这首曲目的官方元数据，无法加入队列',
         });
       }
-      if (track.playable === false) {
-        throw new ApiRequestError(403, {
-          code: 'PLAYBACK_TRACK_UNAVAILABLE',
-          message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
-        });
-      }
+      // List playable=false is advisory — still attempt official queue add.
       trackCache.set(trackId, track);
       await officialPlayerPost('queue_add', track as unknown as Record<string, unknown>);
     },
@@ -915,12 +904,7 @@ export async function createApiClient(
             message: '找不到这首曲目的官方元数据，无法替换队列',
           });
         }
-        if (track.playable === false) {
-          throw new ApiRequestError(409, {
-            code: 'PLAYBACK_TRACK_UNAVAILABLE',
-            message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
-          });
-        }
+        // List playable=false is advisory — still include in official queue replace.
         tracks.push(track);
       }
       await officialPlayerPost('queue_replace', {
