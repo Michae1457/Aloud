@@ -328,8 +328,11 @@ pub struct ComponentHealth {
     pub mpv: bool,
     /// File engine (Wesley's module).
     pub file_engine: bool,
-    /// Auth status.
+    /// Auth status (`true` when keychain probe is `ready`).
     pub auth_configured: bool,
+    /// Keychain probe outcome: `ready` | `empty` | `unavailable`.
+    #[serde(default)]
+    pub keychain_state: crate::KeychainProbeState,
 }
 
 #[cfg(test)]

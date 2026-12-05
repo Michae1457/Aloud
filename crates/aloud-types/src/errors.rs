@@ -63,6 +63,8 @@ pub enum ErrorCode {
     AuthCredentialsMissing,
     /// Invalid AppID/PrivateKey.
     AuthCredentialsInvalid,
+    /// OS keychain denied, timed out, or otherwise unreadable.
+    AuthKeychainUnavailable,
 
     // === Quota Errors (QUOTA_*) ===
     /// API quota exceeded, official requests stopped.
@@ -148,7 +150,8 @@ impl ErrorCode {
             | ErrorCode::AuthSessionExpired
             | ErrorCode::AuthRefreshFailed
             | ErrorCode::AuthCredentialsMissing
-            | ErrorCode::AuthCredentialsInvalid => 401,
+            | ErrorCode::AuthCredentialsInvalid
+            | ErrorCode::AuthKeychainUnavailable => 401,
 
             // 403 Forbidden
             ErrorCode::PlaybackTrackUnavailable | ErrorCode::QuotaExceeded => 403,
@@ -240,6 +243,9 @@ pub enum AuthError {
 
     #[error("Invalid credentials")]
     CredentialsInvalid,
+
+    #[error("Keychain unavailable")]
+    KeychainUnavailable,
 }
 
 #[derive(Debug, Error)]
@@ -326,6 +332,9 @@ impl From<AuthError> for ApiError {
             AuthError::LoginCancelled => (ErrorCode::AuthLoginCancelled, err.to_string()),
             AuthError::CredentialsMissing => (ErrorCode::AuthCredentialsMissing, err.to_string()),
             AuthError::CredentialsInvalid => (ErrorCode::AuthCredentialsInvalid, err.to_string()),
+            AuthError::KeychainUnavailable => {
+                (ErrorCode::AuthKeychainUnavailable, err.to_string())
+            }
         };
         ApiError::new(code, msg)
     }

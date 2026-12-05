@@ -11,8 +11,9 @@ use crate::mpv::mpv_available;
 use crate::ncm_cli::NcmCli;
 use crate::player::OfficialPlayer;
 use aloud_types::{
-    ApiError, CatalogSearchResponse, DailyRecommendResponse, ErrorCode, OfficialTrack,
-    PlaylistListResponse, PlaylistTracksResponse, QuotaStatus, TrackLyricsResponse,
+    ApiError, CatalogSearchResponse, CredentialsConfigResponse, DailyRecommendResponse,
+    ErrorCode, KeychainProbeState, OfficialTrack, PlaylistListResponse, PlaylistTracksResponse,
+    QuotaStatus, TrackLyricsResponse,
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -529,12 +530,50 @@ impl OfficialService {
         )
     }
 
+    /// Current keychain probe state (no secret values).
+    pub fn keychain_state(&self) -> KeychainProbeState {
+        self.credentials.probe_state()
+    }
+
+    /// Re-probe the OS keychain after the user grants Keychain Allow.
+    pub async fn reprobe_credentials(&self) -> CredentialsConfigResponse {
+        let result = self.credentials.reprobe();
+        let keychain_state = result.as_state();
+        let credentials_configured = keychain_state == KeychainProbeState::Ready;
+
+        if credentials_configured {
+            if let Some(cli) = self.cli.read().await.clone() {
+                if let Ok(creds) = self.credentials.get_app_credentials() {
+                    let _ = cli.sync_app_credentials(&creds.app_id, &creds.private_key);
+                    let _ = cli.ensure_player_mpv();
+                }
+            }
+        }
+
+        *self.official_ready_for_auth.write().await =
+            credentials_configured && self.cli.read().await.is_some();
+
+        CredentialsConfigResponse {
+            credentials_configured,
+            keychain_state,
+        }
+    }
+
     async fn check_prerequisites(&self) -> Result<(), ApiError> {
-        if !self.credentials.keychain_available() || !self.credentials.has_app_credentials() {
-            return Err(ApiError::new(
-                ErrorCode::AuthCredentialsMissing,
-                "App credentials (AppID/PrivateKey) not configured",
-            ));
+        match self.credentials.probe_state() {
+            KeychainProbeState::Unavailable => {
+                return Err(ApiError::new(
+                    ErrorCode::AuthKeychainUnavailable,
+                    "OS keychain unavailable — grant access and re-probe",
+                ));
+            }
+            KeychainProbeState::Empty => {
+                return Err(ApiError::new(
+                    ErrorCode::AuthCredentialsMissing,
+                    "App credentials (AppID/PrivateKey) not configured",
+                ));
+            }
+            KeychainProbeState::Ready => {}
         }
 
         let auth_status = self.auth.status().await;
@@ -549,11 +588,13 @@ impl OfficialService {
     }
 
     /// Configure app credentials (stores in OS keychain only).
+    ///
+    /// Never logs AppID/PrivateKey values. Returns probe state only.
     pub async fn configure_credentials(
         &self,
         app_id: &str,
         private_key: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<CredentialsConfigResponse, ApiError> {
         use aloud_types::AppCredentials;
 
         let creds = AppCredentials {
@@ -562,7 +603,11 @@ impl OfficialService {
         };
 
         self.credentials.set_app_credentials(&creds).map_err(|e| {
-            ApiError::new(ErrorCode::AuthCredentialsInvalid, e.to_string())
+            let code = match e {
+                aloud_types::AuthError::KeychainUnavailable => ErrorCode::AuthKeychainUnavailable,
+                _ => ErrorCode::AuthCredentialsInvalid,
+            };
+            ApiError::new(code, e.to_string())
         })?;
 
         if let Some(cli) = self.cli.read().await.clone() {
@@ -574,7 +619,10 @@ impl OfficialService {
             self.credentials.keychain_available() && self.cli.read().await.is_some();
 
         info!("App credentials configured");
-        Ok(())
+        Ok(CredentialsConfigResponse {
+            credentials_configured: true,
+            keychain_state: KeychainProbeState::Ready,
+        })
     }
 
     /// Clear app credentials.
@@ -613,7 +661,14 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert_eq!(err.code, ErrorCode::AuthCredentialsMissing);
+        assert!(
+            matches!(
+                err.code,
+                ErrorCode::AuthCredentialsMissing | ErrorCode::AuthKeychainUnavailable
+            ),
+            "unexpected code {:?}",
+            err.code
+        );
     }
 
     #[tokio::test]

@@ -51,6 +51,7 @@ const REL_LOGIN_CODES = new Set([
   'AUTH_NOT_LOGGED_IN',
   'AUTH_CREDENTIALS_MISSING',
   'AUTH_CREDENTIALS_INVALID',
+  'AUTH_KEYCHAIN_UNAVAILABLE',
   'AUTH_REFRESH_FAILED',
 ]);
 
@@ -77,6 +78,7 @@ export function statusForErrorCode(code: string | undefined): number | undefined
     case 'AUTH_NOT_LOGGED_IN':
     case 'AUTH_CREDENTIALS_MISSING':
     case 'AUTH_CREDENTIALS_INVALID':
+    case 'AUTH_KEYCHAIN_UNAVAILABLE':
     case 'AUTH_SESSION_EXPIRED':
     case 'AUTH_REFRESH_FAILED':
       return 401;
@@ -180,6 +182,11 @@ export const PRACTICE_DESK_RETRY_LABEL = '重试';
 export const AUTH_STATUS_UNAVAILABLE = '无法读取官方登录状态';
 export const AUTH_LOGIN_UNAVAILABLE = '无法开始官方登录，请再试一次。';
 export const AUTH_CREDENTIALS_MISSING_NOTICE = '官方凭证未配置，无法开始登录。';
+/** Keychain denied / timed out — distinct from empty slots. */
+export const AUTH_KEYCHAIN_UNAVAILABLE_NOTICE =
+  '本机钥匙串不可用（可能未授权或超时）。请在系统提示中允许 Aloud 访问钥匙串，然后点「重新检测」。';
+export const AUTH_CREDENTIALS_SAVED_NOTICE = '官方凭证已写入本机钥匙串。';
+export const AUTH_CREDENTIALS_SAVE_FAILED = '无法写入本机钥匙串，请再试一次。';
 export const AUTH_QR_LOAD_FAILED = '二维码没有加载出来，请再试一次。';
 /** Packaged shell could not reach the in-process aloud-core listener. */
 export const AUTH_CORE_NOT_RUNNING = '本机核心未启动';
@@ -208,6 +215,9 @@ export function officialAuthErrorMessage(error: unknown, fallback: string): stri
       return error.message || fallback;
     }
     return fallback;
+  }
+  if (error.code === 'AUTH_KEYCHAIN_UNAVAILABLE') {
+    return AUTH_KEYCHAIN_UNAVAILABLE_NOTICE;
   }
   if (
     error.code === 'AUTH_CREDENTIALS_MISSING' ||
@@ -282,10 +292,23 @@ export function mapAuthStatus(data: unknown): AuthStatusDto {
   const credentialsConfigured = boolField(
     source.credentialsConfigured ?? source.credentials_configured
   );
+  const keychainRaw =
+    source.keychainState ?? source.keychain_state ?? source.keychainProbe;
+  const keychainState =
+    keychainRaw === 'ready' ||
+    keychainRaw === 'empty' ||
+    keychainRaw === 'unavailable'
+      ? keychainRaw
+      : credentialsConfigured === true
+        ? ('ready' as const)
+        : credentialsConfigured === false
+          ? ('empty' as const)
+          : undefined;
   const userRecord = asRecord(source.user);
   if (
     loggedIn === undefined &&
     credentialsConfigured === undefined &&
+    keychainState === undefined &&
     !userRecord
   ) {
     throw new ApiRequestError(502, {
@@ -311,7 +334,14 @@ export function mapAuthStatus(data: unknown): AuthStatusDto {
 
   return {
     loggedIn: loggedIn ?? Boolean(user),
-    credentialsConfigured,
+    credentialsConfigured:
+      credentialsConfigured ??
+      (keychainState === 'ready'
+        ? true
+        : keychainState
+          ? false
+          : undefined),
+    keychainState,
     user,
     expiresAt:
       typeof source.expiresAt === 'string'

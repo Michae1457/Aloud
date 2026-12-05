@@ -57,6 +57,28 @@ The frontend HTTP client (when `NEXT_PUBLIC_USE_MOCK=false`) maps Quiet Room con
 
 Official catalog and playback features boot without credentials and return documented errors until AppID / PrivateKey are supplied at runtime. Do not hardcode them. QR login, official play controls, catalog search/playlists/daily-recommend/lyrics, queue, previous/next, and seek (`ncm-cli seek`) are wired through ncm-cli once credentials and login are present. Official-import stays unconnected.
 
+### Official credentials (keychain only)
+
+AppID / PrivateKey live in the OS keychain. **Never commit values.** Documented slots (names only):
+
+| Item | Name |
+|------|------|
+| Keychain service | `com.aloud.app` |
+| App ID account | `netease_app_id` |
+| Private key account | `netease_private_key` |
+
+Provision paths (localhost / local machine only):
+
+1. **Settings → 网易云音乐** paste-once form → `POST /v1/auth/credentials` (loopback clients only). Drafts are cleared after save; responses never echo secrets.
+2. **One-shot CLI** (reads env at runtime, never logs values):
+
+```bash
+ALOUD_NETEASE_APP_ID=… ALOUD_NETEASE_PRIVATE_KEY=… \
+  cargo run -p aloud-core -- provision-credentials
+```
+
+Health and auth status expose `keychainState`: `ready` | `empty` | `unavailable`. Missing slots (`empty`) keep the copy 「官方凭证未配置」; ACL / Allow / timeout (`unavailable`) uses a distinct message and Settings offers **重新检测** (`POST /v1/auth/credentials/probe`).
+
 ## Requirements
 
 - Rust 1.85+ (`rust-toolchain.toml` requests channel `1.85`).
@@ -103,7 +125,7 @@ All of these are under `/v1`.
 
 | Area | Endpoints |
 |------|-----------|
-| Auth | `GET /auth/status`, `POST /auth/login/start`, `GET /auth/login/wait`, `POST /auth/logout` |
+| Auth | `GET /auth/status`, `POST /auth/login/start`, `GET /auth/login/wait`, `POST /auth/logout`, `POST /auth/credentials` (loopback), `POST /auth/credentials/probe` (loopback) |
 | Library | `POST /library/import-files`, `POST /library/import-folder`, `GET /library/assets`, `GET/DELETE /library/assets/:id`, `GET /library/matches`, `POST /library/matches/resolve`, `POST /library/resolve` |
 | Official player | `POST /official-player/play`, `pause`, `resume`, `stop`, `seek`, `next`, `previous`, `volume`; `GET|POST|DELETE /official-player/queue` (+ `/queue/add`, `/queue/clear`); `GET /official-player/state` |
 | Layer / hand-off | `GET /playback/layer`, `POST /playback/hand-off/to-file`, `POST /playback/hand-off/to-official` |
@@ -121,7 +143,7 @@ Errors use `DOMAIN_CATEGORY_SPECIFIC` (`AUTH_CREDENTIALS_MISSING`, `PLAYBACK_HAN
 
 ## Blockers that are not code
 
-- No AppID / PrivateKey in the repo. Official search, playback, and token refresh stay degraded until those are provided through the keychain.
+- No AppID / PrivateKey in the repo. Official search, playback, and token refresh stay degraded until those are provided through the keychain (`com.aloud.app` / `netease_app_id` / `netease_private_key`) via Settings or `provision-credentials`.
 - History, rankings, song detail, aliases, numeric quota, seek stability, and 云盘 list/download are implemented only where public official docs support them.
 - Official reference client: `@music163/ncm-cli` 0.1.7 with `player=mpv` (not orpheus).
 

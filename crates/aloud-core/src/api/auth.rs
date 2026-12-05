@@ -1,10 +1,15 @@
 //! Authentication endpoints.
 
 use aloud_types::{
-    ApiResponse, AuthStatus, EmptyResponse, ErrorCode, LoginStartRequest, LoginStartResponse,
-    LoginWaitResponse,
+    ApiResponse, AuthStatus, ConfigureCredentialsRequest, CredentialsConfigResponse,
+    EmptyResponse, ErrorCode, LoginStartRequest, LoginStartResponse, LoginWaitResponse,
 };
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::{ConnectInfo, State},
+    http::StatusCode,
+    Json,
+};
+use std::net::SocketAddr;
 
 use super::response::{err, err_code, ok};
 use crate::state::AppState;
@@ -65,5 +70,57 @@ pub async fn logout(
             ok(EmptyResponse {})
         }
         Err(e) => err(e.into()),
+    }
+}
+
+/// POST /v1/auth/credentials — localhost-only; stores AppID/PrivateKey in keychain.
+///
+/// Request body values are never logged or echoed in the response.
+pub async fn configure_credentials(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<AppState>,
+    Json(request): Json<ConfigureCredentialsRequest>,
+) -> (StatusCode, Json<ApiResponse<CredentialsConfigResponse>>) {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+
+    match state
+        .official
+        .configure_credentials(&request.app_id, &request.private_key)
+        .await
+    {
+        Ok(result) => {
+            let _ = state.refresh_official_availability().await;
+            ok(result)
+        }
+        Err(e) => err(e),
+    }
+}
+
+/// POST /v1/auth/credentials/probe — localhost-only; re-probe keychain after Allow.
+pub async fn probe_credentials(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<AppState>,
+) -> (StatusCode, Json<ApiResponse<CredentialsConfigResponse>>) {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+
+    let result = state.official.reprobe_credentials().await;
+    let _ = state.refresh_official_availability().await;
+    ok(result)
+}
+
+fn require_loopback<T: serde::Serialize>(
+    addr: SocketAddr,
+) -> Result<(), (StatusCode, Json<ApiResponse<T>>)> {
+    if addr.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err(err_code(
+            ErrorCode::InternalError,
+            "Credential endpoints accept loopback clients only",
+        ))
     }
 }

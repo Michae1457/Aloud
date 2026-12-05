@@ -133,6 +133,7 @@ mod tests {
                 err.code,
                 ErrorCode::AuthNotLoggedIn
                     | ErrorCode::AuthCredentialsMissing
+                    | ErrorCode::AuthKeychainUnavailable
                     | ErrorCode::CatalogServiceUnavailable
             ),
             "unexpected code {:?}",
@@ -168,6 +169,7 @@ mod tests {
                 body.error.expect("err").code,
                 ErrorCode::AuthNotLoggedIn
                     | ErrorCode::AuthCredentialsMissing
+                    | ErrorCode::AuthKeychainUnavailable
                     | ErrorCode::CatalogServiceUnavailable
             )
         );

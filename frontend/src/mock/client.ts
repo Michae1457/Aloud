@@ -215,6 +215,7 @@ function mockAuthStatus() {
   return {
     loggedIn: mockLoggedIn,
     credentialsConfigured: true,
+    keychainState: 'ready' as const,
     nickname: mockLoggedIn ? '预览' : undefined,
     user: mockLoggedIn
       ? { userId: 1, nickname: '预览', vipType: 0 }
@@ -257,6 +258,14 @@ export function createMockApiClient(): AloudApiClient {
       logout: async () => {
         mockLoggedIn = false;
       },
+      configureCredentials: async () => ({
+        credentialsConfigured: true,
+        keychainState: 'ready' as const,
+      }),
+      probeCredentials: async () => ({
+        credentialsConfigured: true,
+        keychainState: 'ready' as const,
+      }),
       subscribeStatus: (callback) => {
         queueMicrotask(() => callback(mockAuthStatus()));
         return () => undefined;

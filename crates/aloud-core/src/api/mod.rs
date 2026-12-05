@@ -36,6 +36,9 @@ fn v1_routes() -> Router<AppState> {
         .route("/auth/login/start", post(auth::login_start))
         .route("/auth/login/wait", get(auth::login_wait))
         .route("/auth/logout", post(auth::logout))
+        // Localhost-only AppID/PrivateKey keychain provision + re-probe
+        .route("/auth/credentials", post(auth::configure_credentials))
+        .route("/auth/credentials/probe", post(auth::probe_credentials))
         // Platform slots (placeholder)
         .route("/platform/slots", get(platform::list_slots))
         // Catalog (official ncm-cli)
