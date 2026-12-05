@@ -16,7 +16,8 @@ export interface Track {
   fileConfirmed: boolean;
   filePath?: string;
   /**
-   * Official catalog flag. `false` stays visible but must not be played or queued.
+   * Advisory catalog list signal. `false` may still be shown; do not hard-block
+   * official play/queue — final entitlement is `ncm-cli play`.
    * Omitted on local files and older callers — those are not catalog-unplayable.
    */
   playable?: boolean;

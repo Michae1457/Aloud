@@ -415,7 +415,9 @@ impl OfficialService {
         Ok(lyrics)
     }
 
-    /// Cached playability only (None = unknown / not searched yet).
+    /// Cached catalog list playability signals only (None = unknown / not searched yet).
+    ///
+    /// Advisory for UI — must not hard-gate official play or queue mutations.
     pub async fn cached_playability(
         &self,
         encrypted_id: &str,
@@ -429,7 +431,14 @@ impl OfficialService {
             .map(|t| (t.playable, t.unavailable_reason))
     }
 
-    /// Check if a track is playable (cache first).
+    /// Store a catalog track (and its list playability signals) in the local cache.
+    ///
+    /// Used by tests and catalog ingest paths; list `playable=false` remains advisory.
+    pub async fn cache_catalog_track(&self, track: OfficialTrack) {
+        self.gateway.put_track(track).await;
+    }
+
+    /// Check advisory list playability (cache first). Not a play entitlement gate.
     pub async fn is_track_playable(&self, encrypted_id: &str) -> Result<bool, ApiError> {
         if let Some((playable, _)) = self.cached_playability(encrypted_id).await {
             return Ok(playable);
@@ -439,34 +448,6 @@ impl OfficialService {
             Err(e) if e.code == ErrorCode::CatalogTrackNotFound => Ok(false),
             Err(e) => Err(e),
         }
-    }
-
-    /// Ensure a track is playable before enqueue / play. Returns TrackUnavailable if not.
-    pub async fn require_playable_track(
-        &self,
-        track: &OfficialTrack,
-    ) -> Result<(), ApiError> {
-        if let Some((playable, reason)) =
-            self.gateway.get_playability(&track.id.encrypted_id).await
-        {
-            if !playable {
-                return Err(ApiError::new(
-                    ErrorCode::PlaybackTrackUnavailable,
-                    reason.unwrap_or_else(|| "Track is not playable on the official catalog".into()),
-                ));
-            }
-            return Ok(());
-        }
-        if !track.playable {
-            return Err(ApiError::new(
-                ErrorCode::PlaybackTrackUnavailable,
-                track
-                    .unavailable_reason
-                    .clone()
-                    .unwrap_or_else(|| "Track is not playable on the official catalog".into()),
-            ));
-        }
-        Ok(())
     }
 
     /// Set quota exceeded status.

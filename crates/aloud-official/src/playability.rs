@@ -1,6 +1,12 @@
-//! Official playability rules from ncm-cli / skill docs.
+//! Official catalog **list signals** from ncm-cli search / playlist / detail JSON.
 //!
-//! Baseline (documented):
+//! Fields such as `visible`, `playFlag`, and `plLevel` are personalized list hints.
+//! They may be shown in the UI, but they are **not** the logged-in user's final
+//! play entitlement. Final playability is the result of official `ncm-cli play`
+//! (see official player play / queue paths). Do not use this evaluator to hard-gate
+//! `POST /v1/official-player/play` or queue add/replace.
+//!
+//! Signals marked here (for display / advisory `OfficialTrack.playable`):
 //! - `visible == true`
 //! - `plLevel != "none"` when the field is present
 //! - `freeTrailFlag == false` when the field is present (not trail-only)
@@ -10,7 +16,10 @@
 
 use serde_json::Value;
 
-/// Evaluate playability from an official CLI song object (search/detail JSON).
+/// Derive advisory list playability from an official CLI song object.
+///
+/// A `false` result means list fields look unfavorable — not that official play
+/// must be refused before `ncm-cli play` is attempted.
 pub fn evaluate_playability(item: &Value) -> (bool, Option<String>) {
     let visible = boolish(item, &["visible", "Visible"]);
     let play_flag = boolish(item, &["playFlag", "play_flag", "PlayFlag"]);
@@ -117,7 +126,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn visible_false_unplayable() {
+    fn visible_false_is_advisory_list_signal() {
+        // List signal only — callers must not 403 play/queue on this alone.
         let (ok, reason) = evaluate_playability(&json!({"visible": false, "playFlag": true}));
         assert!(!ok);
         assert!(reason.is_some());

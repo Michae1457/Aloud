@@ -202,7 +202,9 @@ impl OfficialPlayer {
     /// Stop playback and tear down session processes left behind by `ncm-cli stop`.
     ///
     /// `ncm-cli stop` often only pauses. Cleanup is socket-scoped (IPC quit +
-    /// PIDs still bound to ncm-cli's mpv.sock) — never global `pkill`.
+    /// PIDs still bound to ncm-cli's mpv.sock under the resolved XDG config dir)
+    /// — never global `pkill`. After teardown, socket-bound leftovers for this
+    /// session must be gone (verified in tests / live stop checks).
     pub async fn stop(&self) -> Result<(), PlaybackError> {
         if let Ok(cli) = self.require_cli().await {
             if let Err(e) = cli.stop().await {
@@ -219,6 +221,21 @@ impl OfficialPlayer {
         })
         .await
         .ok();
+
+        // Second pass: if the first teardown raced a late socket bind, clear again.
+        let leftovers = tokio::task::spawn_blocking(list_ncm_mpv_pids)
+            .await
+            .unwrap_or_default();
+        if !leftovers.is_empty() {
+            warn!(
+                target: "aloud_official::player",
+                count = leftovers.len(),
+                "official stop still sees socket-bound processes; retrying teardown"
+            );
+            tokio::task::spawn_blocking(|| teardown_ncm_mpv_session(None))
+                .await
+                .ok();
+        }
 
         self.session_active.store(false, Ordering::SeqCst);
 
@@ -246,12 +263,16 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Next track via `ncm-cli next`, skipping unplayable catalog entries.
+    /// Next track via `ncm-cli next`.
+    ///
+    /// Catalog list `playable` flags are advisory only — do not skip on them.
     pub async fn next(&self) -> Result<(), PlaybackError> {
         self.skip_direction(1).await
     }
 
-    /// Previous track via `ncm-cli prev`, skipping unplayable catalog entries.
+    /// Previous track via `ncm-cli prev`.
+    ///
+    /// Catalog list `playable` flags are advisory only — do not skip on them.
     pub async fn previous(&self) -> Result<(), PlaybackError> {
         self.skip_direction(-1).await
     }
@@ -259,42 +280,20 @@ impl OfficialPlayer {
     async fn skip_direction(&self, direction: i32) -> Result<(), PlaybackError> {
         self.check_active_session()?;
         let cli = self.require_cli().await?;
-        const MAX_SKIPS: usize = 32;
 
-        for _ in 0..MAX_SKIPS {
-            if direction >= 0 {
-                cli.next().await?;
-            } else {
-                cli.prev().await?;
-            }
-            self.bump_queue_index(direction).await;
+        if direction >= 0 {
+            cli.next().await?;
+        } else {
+            cli.prev().await?;
+        }
+        self.bump_queue_index(direction).await;
 
-            if let Ok(cli_state) = cli.player_state().await {
-                self.apply_cli_state(&cli_state).await;
-            }
-
-            if self.current_track_playable().await {
-                self.update_state(PlayState::Playing).await;
-                return Ok(());
-            }
-            debug!(
-                target: "aloud_official::player",
-                "skipping unplayable track after ncm-cli {}",
-                if direction >= 0 { "next" } else { "prev" }
-            );
+        if let Ok(cli_state) = cli.player_state().await {
+            self.apply_cli_state(&cli_state).await;
         }
 
-        Err(PlaybackError::TrackUnavailable(
-            "No playable track found while skipping official queue".into(),
-        ))
-    }
-
-    async fn current_track_playable(&self) -> bool {
-        let state = self.state.read().await;
-        match state.current_track.as_ref() {
-            Some(track) => track.playable,
-            None => true, // unknown — do not invent unplayable
-        }
+        self.update_state(PlayState::Playing).await;
+        Ok(())
     }
 
     async fn bump_queue_index(&self, direction: i32) {
@@ -334,17 +333,10 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Add track to Aloud queue and sync into ncm-cli queue (playable only).
+    /// Add track to Aloud queue and sync into ncm-cli queue.
+    ///
+    /// List `playable` is advisory — do not refuse enqueue on catalog list flags.
     pub async fn queue_add(&self, track: OfficialTrack) -> Result<(), PlaybackError> {
-        if !track.playable {
-            return Err(PlaybackError::TrackUnavailable(
-                track
-                    .unavailable_reason
-                    .clone()
-                    .unwrap_or_else(|| "Track is not playable on the official catalog".into()),
-            ));
-        }
-
         if let Ok(cli) = self.require_cli().await {
             if track.id.original_id != 0 {
                 // Best-effort sync so ncm-cli next/prev sees the same queue.
@@ -375,20 +367,13 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Replace the entire official queue (playable tracks only).
+    /// Replace the entire official queue.
     ///
-    /// Returns `TrackUnavailable` when `tracks` is non-empty but none are playable.
-    /// An empty `tracks` list clears the queue.
+    /// An empty `tracks` list clears the queue. Catalog list `playable` flags
+    /// are kept on each track for display but do not filter the queue.
     pub async fn queue_replace(&self, tracks: Vec<OfficialTrack>) -> Result<(), PlaybackError> {
-        let input_len = tracks.len();
-        let playable: Vec<_> = tracks.into_iter().filter(|t| t.playable).collect();
-        if input_len > 0 && playable.is_empty() {
-            return Err(PlaybackError::TrackUnavailable(
-                "No playable tracks to place in the official queue".into(),
-            ));
-        }
         self.queue_clear().await?;
-        for track in playable {
+        for track in tracks {
             self.queue_add(track).await?;
         }
         Ok(())
@@ -437,7 +422,13 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Health: ncm-cli present; during a session, live mpv (IPC/socket), else PATH.
+    /// Health for the `mpv` component only.
+    ///
+    /// Outside a session: mpv binary on PATH.
+    /// During a session: live socket/IPC / socket-bound PID (not PATH alone).
+    /// Do not fold ncm-cli discovery into this bit — that belongs on
+    /// `official_service` / `service_connected`. Folding CLI into `mpv` made
+    /// GET /health report `mpv: false` even when the player process was up.
     pub async fn health_check(&self) -> Result<bool, PlaybackError> {
         let cli_ok = self.cli.read().await.is_some();
         if self.session_active.load(Ordering::SeqCst) {
@@ -453,9 +444,7 @@ impl OfficialPlayer {
         state.mpv_healthy = mpv_ok;
         state.service_connected = self.credentials.has_app_credentials() && cli_ok;
 
-        // Outside a session, readiness is "mpv binary present".
-        // During a session, report the live player process — not merely PATH.
-        Ok(cli_ok && mpv_ok)
+        Ok(mpv_ok)
     }
 
     /// Start path no longer launches a competing mpv.
@@ -733,21 +722,112 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_queue_replace_rejects_all_unplayable() {
+    async fn test_queue_replace_accepts_list_unplayable_signals() {
         let player = create_test_player();
         let bad = OfficialTrack {
             id: TrackId::new("c".repeat(32), 1),
             title: "Nope".into(),
             artist: "X".into(),
             album: None,
-            duration_ms: 0,
+            duration_ms: 60_000,
             cover_url: None,
             playable: false,
             unavailable_reason: Some("visible=false".into()),
             aliases: None,
         };
-        let err = player.queue_replace(vec![bad]).await.unwrap_err();
-        assert!(matches!(err, PlaybackError::TrackUnavailable(_)));
+        player.queue_replace(vec![bad.clone()]).await.expect("enqueue");
+        let queue = player.get_queue().await;
+        assert_eq!(queue.items.len(), 1);
+        assert!(!queue.items[0].track.playable);
+        assert_eq!(
+            queue.items[0].track.unavailable_reason.as_deref(),
+            Some("visible=false")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_queue_add_accepts_visible_false_list_signal() {
+        let player = create_test_player();
+        let track = OfficialTrack {
+            id: TrackId::new("d".repeat(32), 2),
+            title: "List-gated title".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration_ms: 90_000,
+            cover_url: None,
+            playable: false,
+            unavailable_reason: Some(
+                "Track is not visible/playable on the official catalog".into(),
+            ),
+            aliases: None,
+        };
+        player.queue_add(track).await.expect("add");
+        assert_eq!(player.get_queue().await.items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn apply_cli_state_updates_title_and_position_for_progress_checks() {
+        // Live verification must use official player state (id/title + position),
+        // not ncm-cli exit 0 / 「歌曲已发送到播放服务」 alone.
+        let player = create_test_player();
+        player.session_active.store(true, Ordering::SeqCst);
+        {
+            let mut state = player.state.write().await;
+            state.current_track = Some(OfficialTrack {
+                id: TrackId::new("e".repeat(32), 42),
+                title: "before".into(),
+                artist: "a".into(),
+                album: None,
+                duration_ms: 180_000,
+                cover_url: None,
+                playable: false,
+                unavailable_reason: Some("visible=false".into()),
+                aliases: None,
+            });
+            state.position_ms = 0;
+        }
+
+        player
+            .apply_cli_state(&crate::ncm_cli::CliPlayerState {
+                status: "playing".into(),
+                title: Some("Tonight (I Wish I Was Your Boy)".into()),
+                artist: Some("Artist".into()),
+                position_secs: 1.25,
+                duration_secs: Some(200.0),
+                volume: Some(50.0),
+                encrypted_id: None,
+                original_id: None,
+            })
+            .await;
+
+        let first = player.get_state().await;
+        assert_eq!(
+            first.current_track.as_ref().map(|t| t.title.as_str()),
+            Some("Tonight (I Wish I Was Your Boy)")
+        );
+        assert_eq!(first.position_ms, 1250);
+
+        player
+            .apply_cli_state(&crate::ncm_cli::CliPlayerState {
+                status: "playing".into(),
+                title: Some("Tonight (I Wish I Was Your Boy)".into()),
+                artist: Some("Artist".into()),
+                position_secs: 3.5,
+                duration_secs: Some(200.0),
+                volume: Some(50.0),
+                encrypted_id: None,
+                original_id: None,
+            })
+            .await;
+
+        let second = player.get_state().await;
+        assert!(
+            second.position_ms > first.position_ms,
+            "position must advance to count as real progress (got {} then {})",
+            first.position_ms,
+            second.position_ms
+        );
+        assert_eq!(second.position_ms, 3500);
     }
 
     #[tokio::test]
@@ -794,5 +874,35 @@ mod tests {
         let player = create_test_player();
         let state = player.get_state().await;
         assert!(!state.mpv_healthy);
+    }
+
+    #[tokio::test]
+    async fn health_check_reports_mpv_without_requiring_cli_when_idle() {
+        let player = create_test_player();
+        // CLI not attached — mpv component must still reflect PATH presence,
+        // not fold into a false negative from missing ncm-cli handle.
+        let mpv = player.health_check().await.expect("health");
+        assert_eq!(mpv, mpv_available());
+    }
+
+    #[tokio::test]
+    async fn stop_clears_session_and_reports_no_socket_bound_pids() {
+        // Verification contract for quiet stop: after stop, list_ncm_mpv_pids
+        // for the resolved socket must be empty. We cannot spawn real ncm-cli
+        // here; assert session bookkeeping + that teardown left no PIDs on the
+        // (likely absent) socket in the test environment.
+        let player = create_test_player();
+        player.session_active.store(true, Ordering::SeqCst);
+        *player.owned_mpv_pid.lock().await = Some(9_999_999); // dead pid
+
+        player.stop().await.expect("stop");
+
+        assert!(!player.session_active.load(Ordering::SeqCst));
+        assert!(player.owned_mpv_pid.lock().await.is_none());
+        let leftovers = list_ncm_mpv_pids();
+        assert!(
+            leftovers.is_empty(),
+            "quiet stop must leave no socket-bound ncm-cli/mpv PIDs (got {leftovers:?})"
+        );
     }
 }

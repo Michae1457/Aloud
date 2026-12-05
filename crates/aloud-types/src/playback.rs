@@ -86,9 +86,11 @@ pub struct OfficialTrack {
     /// Album art URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
-    /// Whether track is playable (rights, region, etc.).
+    /// Advisory catalog list signal (`visible` / `playFlag` / `plLevel`, etc.).
+    /// Does not authorize or deny official `ncm-cli play`; final entitlement is
+    /// the play command result.
     pub playable: bool,
-    /// Reason if not playable.
+    /// Advisory reason when list signals look unfavorable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
     /// Official aliases / alternate titles when provided by catalog search.
@@ -166,7 +168,7 @@ pub struct VolumeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueReplaceRequest {
-    /// Tracks to place in the queue (unplayable entries are rejected / filtered).
+    /// Tracks to place in the queue (list `playable` signals are kept, not filtered).
     pub tracks: Vec<OfficialTrack>,
 }
 

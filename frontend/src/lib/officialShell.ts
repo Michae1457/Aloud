@@ -8,6 +8,10 @@ import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
 import type { Track } from '@/types';
 
+/**
+ * Advisory catalog list signal (`visible` / `playFlag` / `plLevel`).
+ * Must not hard-block official play or queue — final entitlement is ncm-cli play.
+ */
 export function isOfficialTrackPlayable(track: Track): boolean {
   return track.playable !== false;
 }
@@ -34,10 +38,10 @@ export function noteOfficialFailure(error: unknown): OfficialFailure {
 
 /**
  * POST /v1/official-player/play.
- * Unplayable tracks are not sent. The client refuses to start official audio over the file layer.
+ * List playable=false is advisory only — still attempt official play.
+ * The client refuses to start official audio over the file layer.
  */
 export async function playOfficialTrack(track: Track): Promise<OfficialFailure | 'ok' | 'blocked'> {
-  if (!isOfficialTrackPlayable(track)) return 'blocked';
   const api = getApiClient();
   try {
     await api.player.playTrack(track.id, track.sourceId);
@@ -54,9 +58,8 @@ export async function playOfficialTrack(track: Track): Promise<OfficialFailure |
   }
 }
 
-/** POST /v1/official-player/queue/add. Unplayable tracks are not sent. */
+/** POST /v1/official-player/queue/add. List playable=false is advisory — still attempt. */
 export async function enqueueOfficialTrack(track: Track): Promise<OfficialFailure | 'ok' | 'blocked'> {
-  if (!isOfficialTrackPlayable(track)) return 'blocked';
   const api = getApiClient();
   try {
     await api.queue.addToQueue(track.id);

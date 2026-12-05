@@ -25,17 +25,67 @@ use std::os::unix::net::UnixStream;
 
 const MPV_SOCK_NAME: &str = "mpv.sock";
 
-/// Path to the IPC socket ncm-cli uses for its mpv instance.
-pub fn ncm_mpv_socket_path() -> Option<PathBuf> {
-    ncm_config_dir().map(|d| d.join(MPV_SOCK_NAME))
+/// Candidate ncm-cli config directories, in probe order.
+///
+/// Official `@music163/ncm-cli` uses XDG `~/.config/ncm-cli` (and `app.log` /
+/// `mpv.sock` there) on macOS too. `dirs::config_dir()` on macOS is
+/// `~/Library/Application Support`, which is the wrong primary path and caused
+/// health false-negatives + leftover-process teardown misses when mpv was live.
+pub fn ncm_config_dir_candidates() -> Vec<PathBuf> {
+    ncm_config_dir_candidates_from(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+        dirs::config_dir(),
+    )
 }
 
-fn ncm_config_dir() -> Option<PathBuf> {
-    if let Some(config) = dirs::config_dir() {
-        Some(config.join("ncm-cli"))
-    } else {
-        dirs::home_dir().map(|h| h.join(".config").join("ncm-cli"))
+fn ncm_config_dir_candidates_from(
+    xdg_config_home: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+    dirs_config: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !out.iter().any(|e| e == &p) {
+            out.push(p);
+        }
+    };
+
+    if let Some(xdg) = xdg_config_home.filter(|p| !p.as_os_str().is_empty()) {
+        push_unique(xdg.join("ncm-cli"));
     }
+    if let Some(home) = home_dir {
+        push_unique(home.join(".config").join("ncm-cli"));
+    }
+    if let Some(config) = dirs_config {
+        push_unique(config.join("ncm-cli"));
+    }
+    out
+}
+
+/// Preferred ncm-cli config directory (existing install first, else first candidate).
+pub fn ncm_config_dir() -> Option<PathBuf> {
+    let candidates = ncm_config_dir_candidates();
+    for dir in &candidates {
+        if dir.is_dir() {
+            return Some(dir.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
+/// Path to the IPC socket ncm-cli uses for its mpv instance.
+///
+/// Prefers a socket that already exists across candidate config dirs so macOS
+/// health/stop hit `~/.config/ncm-cli/mpv.sock` instead of Application Support.
+pub fn ncm_mpv_socket_path() -> Option<PathBuf> {
+    for dir in ncm_config_dir_candidates() {
+        let sock = dir.join(MPV_SOCK_NAME);
+        if sock.exists() {
+            return Some(sock);
+        }
+    }
+    ncm_config_dir().map(|d| d.join(MPV_SOCK_NAME))
 }
 
 /// Snapshot PIDs bound to ncm-cli's mpv IPC socket (mpv and its controller).
@@ -575,6 +625,48 @@ mod tests {
         assert!(cmdline_matches_ncm_mpv(&cmd, sock));
         assert!(!cmdline_matches_ncm_mpv("mpv --idle /tmp/other.sock", sock));
         assert!(!cmdline_matches_ncm_mpv("vlc --something", sock));
+    }
+
+    #[test]
+    fn config_candidates_prefer_xdg_home_config_over_application_support() {
+        let home = PathBuf::from("/Users/demo");
+        let app_support = PathBuf::from("/Users/demo/Library/Application Support");
+        let candidates = ncm_config_dir_candidates_from(None, Some(home.clone()), Some(app_support));
+        assert_eq!(
+            candidates[0],
+            home.join(".config").join("ncm-cli"),
+            "ncm-cli's real macOS path is ~/.config/ncm-cli"
+        );
+        assert!(candidates.iter().any(|p| p.ends_with("Application Support/ncm-cli")));
+    }
+
+    #[test]
+    fn config_candidates_prefer_explicit_xdg_config_home() {
+        let xdg = PathBuf::from("/custom/xdg");
+        let home = PathBuf::from("/Users/demo");
+        let candidates =
+            ncm_config_dir_candidates_from(Some(xdg.clone()), Some(home), dirs::config_dir());
+        assert_eq!(candidates[0], xdg.join("ncm-cli"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_prefers_existing_xdg_sock_not_missing_app_support() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let xdg_ncm = dir.path().join("ncm-cli");
+        std::fs::create_dir_all(&xdg_ncm).expect("mkdir");
+        let sock = xdg_ncm.join(MPV_SOCK_NAME);
+        // Existence alone is enough for path selection (IPC probe is separate).
+        std::fs::write(&sock, b"").expect("touch sock");
+
+        let before = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        let resolved = ncm_mpv_socket_path();
+        match before {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        assert_eq!(resolved.as_deref(), Some(sock.as_path()));
     }
 
     #[test]

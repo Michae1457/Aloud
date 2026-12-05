@@ -738,12 +738,9 @@ fn which_bin(name: &str) -> Option<PathBuf> {
 }
 
 fn ncm_config_dir() -> Result<PathBuf, ()> {
-    if let Some(config) = dirs::config_dir() {
-        Ok(config.join("ncm-cli"))
-    } else {
-        let home = dirs::home_dir().ok_or(())?;
-        Ok(home.join(".config").join("ncm-cli"))
-    }
+    // Same resolution as mpv health/teardown: prefer live ~/.config/ncm-cli
+    // (ncm-cli's real XDG path on macOS), not Application Support alone.
+    crate::mpv::ncm_config_dir().ok_or(())
 }
 
 /// Same fingerprint + AES-256-CBC scheme ncm-cli 0.1.7 uses for credentials.enc.json.
@@ -1496,7 +1493,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_search_track_marks_unplayable() {
+    fn parse_search_playlist_daily_list_signals_are_advisory_not_entitlement() {
+        // Same parser for search / playlist tracks / daily recommend. List
+        // visible=false remains an advisory OfficialTrack.playable signal —
+        // play/queue endpoints must still attempt ncm-cli play (covered in
+        // aloud-core official_player tests).
         let item = serde_json::json!({
             "encryptedId": "563CB2ED085B5CBE6C8776A20DFF9991",
             "originalId": 1847219367,
@@ -1504,10 +1505,13 @@ mod tests {
             "artist": "THOME",
             "duration": 200000,
             "visible": false,
-            "playFlag": false
+            "playFlag": false,
+            "plLevel": "none",
+            "userMaxBr": 0
         });
         let track = parse_official_track(&item).unwrap();
         assert!(!track.playable);
+        assert!(track.unavailable_reason.is_some());
         assert_eq!(track.id.original_id, 1847219367);
     }
 

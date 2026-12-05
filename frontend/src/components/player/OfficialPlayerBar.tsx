@@ -55,6 +55,32 @@ export function OfficialPlayerBar() {
     return unsubscribe;
   }, [setState]);
 
+  // Space → clear official stop (ncm-cli stop + socket-scoped mpv teardown).
+  // Pause stays on the transport button; quiet stop must not leave leftovers.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' && event.key !== ' ') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const current = usePlaybackStore.getState().state.currentTrack;
+      if (!current) return;
+      event.preventDefault();
+      void runOfficial(async () => {
+        await getApiClient().player.stop();
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setPlayerNotice]);
+
   // Nolan: POST /v1/listen/events/scrobble from official shell; failure must not interrupt.
   // Unlogged bypass does not write listening history.
   useEffect(() => {

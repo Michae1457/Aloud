@@ -82,4 +82,17 @@ mod tests {
             health.components.auth_configured
         );
     }
+
+    #[tokio::test]
+    async fn health_mpv_matches_path_availability_when_no_official_session() {
+        let config = Config::for_testing();
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        let Json(body) = health_check(State(state)).await;
+        let health = body.data.expect("health data");
+        // Idle: mpv bit is PATH presence — must not stay false solely because
+        // ncm-cli was not attached / list playability is unfavorable.
+        assert_eq!(health.components.mpv, aloud_official::mpv_available());
+    }
 }
