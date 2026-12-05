@@ -335,7 +335,10 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const canLogin = credentialsReady && !busy;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      data-overlay="settings"
+    >
       <div className="bg-bg-elevated rounded-lg p-6 w-96 max-h-[80vh] overflow-auto">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-lg font-medium text-text-primary">设置</h2>

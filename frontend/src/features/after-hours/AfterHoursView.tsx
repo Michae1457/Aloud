@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import {
   getApiClient,
   ApiRequestError,
@@ -39,6 +39,8 @@ export function AfterHoursView() {
 
   const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
   const [moduleHint, setModuleHint] = useState<string | null>(null);
+  const pickingRef = useRef(false);
+  const [picking, setPicking] = useState(false);
   /** null = still checking readiness on entry */
   const [deskReady, setDeskReady] = useState<boolean | null>(null);
   const [retryingDesk, setRetryingDesk] = useState(false);
@@ -142,11 +144,22 @@ export function AfterHoursView() {
   };
 
   const handleImportFiles = async (deck: 'A' | 'B' = 'A') => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    setPicking(true);
     const api = getApiClient();
+    let tokens: string[] = [];
     try {
-      const tokens = await api.library.pickAndImportFiles();
+      tokens = await api.library.pickAndImportFiles();
+    } catch {
+      setModuleHint('文件选择没有打开。再点一次「文件」。');
+      pickingRef.current = false;
+      setPicking(false);
+      return;
+    }
+    try {
       if (tokens.length === 0) {
-        // Not in Tauri, or user cancelled — fall back to listing existing assets.
+        // Cancelled, or this page is not inside the desktop shell.
         const assets = await api.library.listAssets();
         setLibraryTracks(assets.filter((t) => t.fileConfirmed));
         if (assets.length === 0) {
@@ -158,10 +171,16 @@ export function AfterHoursView() {
       }
       const assets = await api.library.listAssets();
       setLibraryTracks(assets.filter((t) => t.fileConfirmed));
-      const newest = assets[0];
-      if (newest) await loadOwnedFile(deck, newest);
+      const pickedName = fileNameFromToken(tokens[0]);
+      const chosen =
+        assets.find((track) => track.filename && track.filename === pickedName) ??
+        assets[0];
+      if (chosen) await loadOwnedFile(deck, chosen);
     } catch {
       setModuleHint('导入失败。确认 aloud-core 文件库可用。');
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
     }
   };
 
@@ -260,6 +279,7 @@ export function AfterHoursView() {
         libraryTracks={libraryTracks}
         moduleHint={moduleHint}
         onImport={() => handleImportFiles('A')}
+        picking={picking}
         onLoadTrack={(track) => loadOwnedFile('A', track)}
         openTeachStructure={openTeachStructure}
       />
@@ -279,6 +299,7 @@ export function AfterHoursView() {
         moduleHint={moduleHint}
         onLoadOther={(track) => loadOwnedFile(otherDeck, track)}
         onImport={() => handleImportFiles(otherDeck)}
+        picking={picking}
         openTeachStructure={openTeachStructure}
       />
     );
@@ -287,6 +308,9 @@ export function AfterHoursView() {
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-workbench">
       <TopBar currentStep={1} />
+      {moduleHint && (
+        <p className="flex-shrink-0 px-4 py-2 text-sm text-text-muted">{moduleHint}</p>
+      )}
 
       <div className="flex-shrink-0 flex h-16 border-b border-border-subtle">
         <DeckWaveform
@@ -320,6 +344,8 @@ export function AfterHoursView() {
           deck="A"
           deckState={deckA}
           syncEnabled={syncEnabled.A}
+          picking={picking}
+          onPickFile={() => void handleImportFiles('A')}
           onPlayPause={() => handlePlayPause('A')}
           onScratch={(delta) => handleScratch('A', delta)}
           onNudge={(dir) => handleNudge('A', dir)}
@@ -358,6 +384,8 @@ export function AfterHoursView() {
           deck="B"
           deckState={deckB}
           syncEnabled={syncEnabled.B}
+          picking={picking}
+          onPickFile={() => void handleImportFiles('B')}
           onPlayPause={() => handlePlayPause('B')}
           onScratch={(delta) => handleScratch('B', delta)}
           onNudge={(dir) => handleNudge('B', dir)}
@@ -376,6 +404,17 @@ export function AfterHoursView() {
       </div>
     </div>
   );
+}
+
+function fileNameFromToken(token: string): string {
+  const trimmed = token.trim().replace(/[/\\]+$/, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const name = cut >= 0 ? trimmed.slice(cut + 1) : trimmed;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 const TOP_BAR_STEPS = ['听结构', '对拍起歌', '按乐句切换', '用 EQ 切低音让路'] as const;
@@ -407,6 +446,8 @@ function DeckColumn({
   deck,
   deckState,
   syncEnabled,
+  picking,
+  onPickFile,
   onPlayPause,
   onScratch,
   onNudge,
@@ -418,6 +459,8 @@ function DeckColumn({
   deck: 'A' | 'B';
   deckState: DeckState;
   syncEnabled: boolean;
+  picking: boolean;
+  onPickFile: () => void;
   onPlayPause: () => void;
   onScratch: (delta: number) => void;
   onNudge: (direction: 'forward' | 'backward') => void;
@@ -459,7 +502,16 @@ function DeckColumn({
                 {deckState.track.artist}
               </div>
             </div>
-            <Badge variant="file">文件</Badge>
+            <button
+              type="button"
+              data-deck-file={deck}
+              onClick={onPickFile}
+              disabled={picking}
+              aria-label={`${deck} 盘 文件`}
+              className="shrink-0 rounded px-1 py-0.5 hover:bg-white/[0.06] disabled:opacity-50"
+            >
+              <Badge variant="file">文件</Badge>
+            </button>
           </>
         )}
       </div>
@@ -542,12 +594,14 @@ function EmptyState({
   onImport,
   onLoadTrack,
   openTeachStructure,
+  picking,
 }: {
   libraryTracks: Track[];
   moduleHint: string | null;
   onImport: () => void;
   onLoadTrack: (track: Track) => void;
   openTeachStructure: (track: Track) => void;
+  picking: boolean;
 }) {
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -571,7 +625,7 @@ function EmptyState({
                 从 Quiet Room 找一首有文件的歌，或添加本地 / 云盘文件到 A 盘。
               </p>
             </div>
-            <Button variant="file" onClick={onImport}>
+            <Button variant="file" onClick={onImport} disabled={picking}>
               添加文件
             </Button>
           </div>
@@ -638,6 +692,7 @@ function OneFileState({
   onLoadOther,
   onImport,
   openTeachStructure,
+  picking,
 }: {
   deck: 'A' | 'B';
   track: Track;
@@ -646,6 +701,7 @@ function OneFileState({
   onLoadOther: (track: Track) => void;
   onImport: () => void;
   openTeachStructure: (track: Track) => void;
+  picking: boolean;
 }) {
   const otherDeck = deck === 'A' ? 'B' : 'A';
   const deckColor = deck === 'A' ? 'var(--deck-a)' : 'var(--deck-b)';
@@ -700,8 +756,17 @@ function OneFileState({
           )}
 
           <div className="flex items-center gap-2 mb-6">
-            <Badge variant="file">文件</Badge>
-            <Button variant="file" onClick={onImport}>
+            <button
+              type="button"
+              data-deck-file={otherDeck}
+              onClick={onImport}
+              disabled={picking}
+              aria-label={`${otherDeck} 盘 文件`}
+              className="shrink-0 rounded px-1 py-0.5 hover:bg-white/[0.06] disabled:opacity-50"
+            >
+              <Badge variant="file">文件</Badge>
+            </button>
+            <Button variant="file" onClick={onImport} disabled={picking}>
               添加文件后才能放到 {otherDeck} 盘
             </Button>
           </div>

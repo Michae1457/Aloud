@@ -8,6 +8,7 @@ import {
   STREAM_REJECTED_NEXT_STEP,
   officialShellFeedback,
 } from '@/api';
+import { markPracticeLive } from '@/lib/practiceHandoff';
 import { useAppStore } from '@/store/app';
 import { usePlaybackStore } from '@/store/playback';
 import { useDecksStore } from '@/store/decks';
@@ -156,6 +157,7 @@ export function ParallelLivesPanel() {
     try {
       // fileId from /v1/listen/recordings → /v1/engine/decks/:deck/load
       await api.parallelLives.loadVersionToDeck(loadToDeckVersion.id, deck);
+      markPracticeLive();
       setActiveEngine('file');
       setCurrentView('after-hours');
       closeParallelLives();
@@ -176,13 +178,18 @@ export function ParallelLivesPanel() {
     setEngineSwitching(true, '回到 After Hours…');
     try {
       await api.player.stop();
-      await api.fileEngine.resumeSession();
     } catch {
-      // still navigate
+      // Official output may already be idle.
     }
+    useAppStore.setState({ practicePreserved: false });
     setActiveEngine('file');
     setCurrentView('after-hours');
     closeParallelLives();
+    try {
+      await api.fileEngine.resumeSession();
+    } catch {
+      // still on the desk
+    }
     setEngineSwitching(false, null);
   };
 
@@ -221,11 +228,18 @@ export function ParallelLivesPanel() {
     );
 
     if (floating) {
-      return <div className="pl-float pl-float-login">{unlogged}</div>;
+      return (
+        <div className="pl-float pl-float-login" data-overlay="parallel-lives">
+          {unlogged}
+        </div>
+      );
     }
 
     return (
-      <div className="pl-panel-unlogged flex h-full w-[380px] flex-shrink-0 flex-col">
+      <div
+        className="pl-panel-unlogged flex h-full w-[380px] flex-shrink-0 flex-col"
+        data-overlay="parallel-lives"
+      >
         {unlogged}
       </div>
     );
@@ -363,11 +377,18 @@ export function ParallelLivesPanel() {
   );
 
   if (floating) {
-    return <div className="pl-float">{body}</div>;
+    return (
+      <div className="pl-float" data-overlay="parallel-lives">
+        {body}
+      </div>
+    );
   }
 
   return (
-    <div className="w-[380px] h-full bg-bg-elevated border-l border-border-subtle flex flex-col flex-shrink-0">
+    <div
+      className="w-[380px] h-full bg-bg-elevated border-l border-border-subtle flex flex-col flex-shrink-0"
+      data-overlay="parallel-lives"
+    >
       {body}
     </div>
   );

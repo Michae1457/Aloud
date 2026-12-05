@@ -27,6 +27,14 @@ interface AppState {
   engineSwitchHint: string | null;
   teachTrack: Track | null;
   settingsOpen: boolean;
+  /**
+   * Official playback controls may mount only after the file layer is quiet.
+   * False while After Hours may be sounding, and while a leave is still
+   * preserving that layer.
+   */
+  fileLayerQuiet: boolean;
+  /** Leave path ran preserve. Return / re-entering the desk calls resumeSession. */
+  practicePreserved: boolean;
   /** One line on the player bar. `relogin` opens Settings official login. */
   playerNotice: string | null;
   playerNoticeAction: 'relogin' | null;
@@ -71,6 +79,8 @@ export const useAppStore = create<AppState>((set) => ({
   engineSwitchHint: null,
   teachTrack: null,
   settingsOpen: false,
+  fileLayerQuiet: true,
+  practicePreserved: false,
   playerNotice: null,
   playerNoticeAction: null,
 
@@ -105,6 +115,8 @@ export const useAppStore = create<AppState>((set) => ({
       overlayView: null,
       settingsOpen: false,
       activeEngine: 'file',
+      fileLayerQuiet: false,
+      practicePreserved: false,
       playerNotice: null,
       playerNoticeAction: null,
     }),
@@ -147,18 +159,44 @@ export const useAppStore = create<AppState>((set) => ({
 
   setStartupFlowActive: (startupFlowActive) => set({ startupFlowActive }),
 
-  openSettings: () => set({ settingsOpen: true }),
+  // Settings, Parallel Lives, and teach-structure are one overlay slot.
+  openSettings: () =>
+    set({
+      settingsOpen: true,
+      overlayView: null,
+      parallelLivesTrackId: null,
+      teachTrack: null,
+    }),
   closeSettings: () => set({ settingsOpen: false }),
   setPlayerNotice: (playerNotice, playerNoticeAction = null) =>
     set({ playerNotice, playerNoticeAction: playerNotice ? playerNoticeAction : null }),
   
-  setCurrentView: (currentView) => set({ currentView, overlayView: null }),
+  setCurrentView: (currentView) =>
+    set(
+      currentView === 'after-hours'
+        ? {
+            currentView,
+            overlayView: null,
+            fileLayerQuiet: false,
+            activeEngine: 'file',
+          }
+        : { currentView, overlayView: null }
+    ),
   
-  setOverlayView: (overlayView) => set({ overlayView }),
+  setOverlayView: (overlayView) =>
+    set((state) => ({
+      overlayView,
+      settingsOpen: overlayView ? false : state.settingsOpen,
+      parallelLivesTrackId:
+        overlayView === 'parallel-lives' ? state.parallelLivesTrackId : null,
+      teachTrack: overlayView === 'teach-structure' ? state.teachTrack : null,
+    })),
   
-  openParallelLives: (trackId) => set({ 
-    overlayView: 'parallel-lives', 
-    parallelLivesTrackId: trackId 
+  openParallelLives: (trackId) => set({
+    settingsOpen: false,
+    overlayView: 'parallel-lives',
+    parallelLivesTrackId: trackId,
+    teachTrack: null,
   }),
   
   closeParallelLives: () => set({ 
@@ -171,9 +209,11 @@ export const useAppStore = create<AppState>((set) => ({
   setEngineSwitching: (engineSwitching, engineSwitchHint = null) => 
     set({ engineSwitching, engineSwitchHint }),
   
-  openTeachStructure: (teachTrack) => set({ 
-    overlayView: 'teach-structure', 
-    teachTrack 
+  openTeachStructure: (teachTrack) => set({
+    settingsOpen: false,
+    overlayView: 'teach-structure',
+    teachTrack,
+    parallelLivesTrackId: null,
   }),
   
   closeTeachStructure: () => set({ 

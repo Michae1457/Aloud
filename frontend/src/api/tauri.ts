@@ -102,13 +102,14 @@ export async function openExternalUrl(url: string): Promise<boolean> {
   }
 }
 
-/** Opaque path tokens from the native picker (Hayden `pick_files`). */
+/**
+ * Opaque path tokens from the native picker (Hayden `pick_files`).
+ * A missing shell returns [] (browser). A command failure rejects so the
+ * deck can say the dialog did not open, instead of looking like a cancel.
+ */
 export async function invokePickFiles(): Promise<string[]> {
   const invoke = getInvoke();
   if (!invoke) return [];
-  try {
-    return (await invoke<string[]>('pick_files')) || [];
-  } catch {
-    return [];
-  }
+  const picked = await invoke<string[]>('pick_files');
+  return Array.isArray(picked) ? picked : [];
 }

@@ -5,6 +5,7 @@ import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
 import { ApiRequestError, getApiClient, officialShellFeedback } from '@/api';
+import { markPracticeLive } from '@/lib/practiceHandoff';
 import { Fader } from '@/features/after-hours/components/Fader';
 import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
@@ -160,6 +161,7 @@ export function OfficialPlayerBar() {
       }
       await api.playback.handoffToFile(assetId);
       await api.fileEngine.loadToDeck('A', assetId, true);
+      markPracticeLive();
       setActiveEngine('file');
       setCurrentView('after-hours');
     } catch (error) {
@@ -176,17 +178,24 @@ export function OfficialPlayerBar() {
     const api = getApiClient();
     try {
       await api.player.stop();
+    } catch {
+      // Official output may already be idle.
+    }
+    // The desk effect must not resume a second time; this handler resumes
+    // after the official bar has unmounted.
+    useAppStore.setState({ practicePreserved: false });
+    setActiveEngine('file');
+    setCurrentView('after-hours');
+    try {
       await api.fileEngine.resumeSession();
     } catch {
       // navigate anyway
     }
-    setActiveEngine('file');
-    setCurrentView('after-hours');
   };
 
   if (!officialLoggedIn && (enteredViaBypass || !state.currentTrack)) {
     return (
-      <div>
+      <div data-player-bar="official">
         <PlayerBarNotice />
         <IdleOfficialBar />
       </div>
@@ -195,7 +204,10 @@ export function OfficialPlayerBar() {
 
   if (!state.currentTrack) {
     return (
-      <div className="bg-bg-elevated border-t border-border-subtle">
+      <div
+        className="bg-bg-elevated border-t border-border-subtle"
+        data-player-bar="official"
+      >
         <PlayerBarNotice />
         <div className="h-20 flex items-center justify-center">
           <span className="text-text-muted text-sm">选择一首歌开始播放</span>
@@ -207,7 +219,10 @@ export function OfficialPlayerBar() {
   const { currentTrack, isPlaying, position, duration } = state;
 
   return (
-    <div className="bg-bg-elevated border-t border-border-subtle">
+    <div
+      className="bg-bg-elevated border-t border-border-subtle"
+      data-player-bar="official"
+    >
       <PlayerBarNotice />
       <div className="h-20 flex items-center px-4 gap-4">
         <div className="flex items-center gap-3 w-64 flex-shrink-0">

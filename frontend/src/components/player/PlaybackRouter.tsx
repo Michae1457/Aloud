@@ -1,26 +1,56 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useAppStore } from '@/store/app';
-import { useDecksStore } from '@/store/decks';
+import { Button } from '@/components/ui/Button';
+import {
+  followPracticeSurface,
+  retryQuietFileLayer,
+} from '@/lib/practiceHandoff';
 import { OfficialPlayerBar } from './OfficialPlayerBar';
 import { FileEngineBar } from './FileEngineBar';
 
-/** Official and file bars never mount together — one playback layer only. */
+/**
+ * Teaching bar only while After Hours is the visible module.
+ * Leaving that module, or opening Settings, preserves and pauses the file
+ * layer first. The official bar mounts only after that layer is quiet, so
+ * official play cannot stack on a still-sounding file engine.
+ */
 export function PlaybackRouter() {
-  const activeEngine = useAppStore((s) => s.activeEngine);
-  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
-  const shellPhase = useAppStore((s) => s.shellPhase);
   const currentView = useAppStore((s) => s.currentView);
-  const deckA = useDecksStore((s) => s.deckA.track);
-  const deckB = useDecksStore((s) => s.deckB.track);
-  const fileSession = Boolean(deckA || deckB);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const fileLayerQuiet = useAppStore((s) => s.fileLayerQuiet);
+  const onDesk = currentView === 'after-hours' && !settingsOpen;
 
-  // Unlogged listening surfaces show the idle official shell unless a file
-  // session is already on a deck. After Hours keeps the file bar. No hand-off.
-  if (shellPhase === 'main' && !officialLoggedIn) {
-    if (currentView === 'after-hours' || fileSession) return <FileEngineBar />;
-    return <OfficialPlayerBar />;
-  }
+  useEffect(() => followPracticeSurface(onDesk), [onDesk]);
 
-  return activeEngine === 'official' ? <OfficialPlayerBar /> : <FileEngineBar />;
+  if (onDesk) return <FileEngineBar />;
+  if (!fileLayerQuiet) return <FileLayerHoldingBar />;
+  return <OfficialPlayerBar />;
+}
+
+function FileLayerHoldingBar() {
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div
+      className="bg-bg-elevated border-t border-border-subtle"
+      data-player-bar="holding"
+    >
+      <div className="h-20 flex items-center justify-center gap-3 px-4">
+        <span className="text-text-secondary text-sm">正在停下练习…</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void retryQuietFileLayer().finally(() => setBusy(false));
+          }}
+        >
+          再试一次
+        </Button>
+      </div>
+    </div>
+  );
 }
