@@ -81,12 +81,16 @@ async function invokeGetCoreUrl(): Promise<string | null> {
 }
 
 async function resolveCoreHttp(): Promise<string> {
+  let core = DEFAULT_CORE;
   if (process.env.NEXT_PUBLIC_CORE_URL) {
-    return process.env.NEXT_PUBLIC_CORE_URL.replace(/\/$/, '');
+    core = process.env.NEXT_PUBLIC_CORE_URL.replace(/\/$/, '');
   }
   const tauriUrl = await invokeGetCoreUrl();
-  if (tauriUrl) return tauriUrl;
-  return DEFAULT_CORE;
+  if (tauriUrl) core = tauriUrl.replace(/\/$/, '');
+  // Same packaged-webview rule as the practice desk: `get_core_url` is
+  // `http://127.0.0.1:<port>`, which `tauri://localhost` will not fetch.
+  if (hasTauri()) core = loopbackHostnameForWebview(core);
+  return core;
 }
 
 export async function resolveApiBases(): Promise<ApiBases> {

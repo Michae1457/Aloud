@@ -37,6 +37,7 @@ import {
   coreEnvelopeStatus,
   coreGet,
   corePost,
+  mapAuthStatus,
   moduleGet,
   modulePost,
   officialShellNotice,
@@ -166,8 +167,8 @@ export interface LibraryApi {
 }
 
 export interface AuthApi {
-  /** GET /v1/auth/status */
-  getStatus(): Promise<AuthStatusDto | null>;
+  /** GET /v1/auth/status. Throws when the status cannot be read or mapped. */
+  getStatus(): Promise<AuthStatusDto>;
   /** POST /v1/auth/login/start — returns QR / link from official login. */
   startLogin(): Promise<LoginStateDto>;
   /** GET /v1/auth/login/wait — poll until success / expiry / cancel. */
@@ -1044,11 +1045,7 @@ export async function createApiClient(
 
   const auth: AuthApi = {
     async getStatus() {
-      try {
-        return await coreGet<AuthStatusDto>(core, '/v1/auth/status');
-      } catch {
-        return null;
-      }
+      return mapAuthStatus(await coreGet<unknown>(core, '/v1/auth/status'));
     },
     async startLogin() {
       const response = await corePost<LoginStartResponseDto>(
@@ -1070,9 +1067,13 @@ export async function createApiClient(
     },
     subscribeStatus(callback) {
       let active = true;
-      void auth.getStatus().then((status) => {
-        if (active && status) callback(status);
-      });
+      void auth.getStatus()
+        .then((status) => {
+          if (active && status) callback(status);
+        })
+        .catch(() => {
+          // Settings surfaces the status request itself.
+        });
       const unsub = coreWs.on('auth.status', (payload) => {
         if (!active || !payload || typeof payload !== 'object') return;
         callback(payload as AuthStatusDto);

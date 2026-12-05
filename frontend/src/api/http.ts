@@ -1,4 +1,5 @@
 import type { ApiError } from '@/types';
+import type { AuthStatusDto, AuthUserDto } from './contracts';
 
 export const STREAM_NOT_ALLOWED_IN_FILE_ENGINE = 'STREAM_NOT_ALLOWED_IN_FILE_ENGINE';
 
@@ -176,6 +177,54 @@ export const PRACTICE_DESK_NOT_READY_NEXT_STEP =
   '练习台还没准备好，请再试一次。';
 export const PRACTICE_DESK_RETRY_LABEL = '重试';
 
+export const AUTH_STATUS_UNAVAILABLE = '无法读取官方登录状态';
+export const AUTH_LOGIN_UNAVAILABLE = '无法开始官方登录，请再试一次。';
+export const AUTH_CREDENTIALS_MISSING_NOTICE = '官方凭证未配置，无法开始登录。';
+export const AUTH_QR_LOAD_FAILED = '二维码没有加载出来，请再试一次。';
+
+/** WebKit's message when it refuses the request. Not an official-login result. */
+const BROWSER_TRANSPORT =
+  /^(load failed|failed to fetch|networkerror when attempting to fetch resource|networkerror|network error)$/i;
+
+export function friendlyTransportMessage(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || BROWSER_TRANSPORT.test(trimmed)) {
+    return '模块不可达。确认本机服务已启动。';
+  }
+  return trimmed;
+}
+
+/**
+ * Settings copy for the scan-login entry.
+ * A transport failure uses `fallback`. A real `/v1` error message is kept.
+ */
+export function officialAuthErrorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiRequestError)) {
+    if (error instanceof Error) {
+      const friendly = friendlyTransportMessage(error.message);
+      if (friendly !== error.message.trim()) return fallback;
+      return error.message || fallback;
+    }
+    return fallback;
+  }
+  if (
+    error.code === 'AUTH_CREDENTIALS_MISSING' ||
+    error.code === 'AUTH_CREDENTIALS_INVALID'
+  ) {
+    return AUTH_CREDENTIALS_MISSING_NOTICE;
+  }
+  if (
+    error.code === 'UNREACHABLE' ||
+    error.code === 'AUTH_STATUS_UNMAPPED' ||
+    error.status === 0
+  ) {
+    return fallback;
+  }
+  const friendly = friendlyTransportMessage(error.message);
+  if (friendly !== error.message.trim()) return fallback;
+  return error.message || fallback;
+}
+
 export class ApiRequestError extends Error {
   code: string;
   status: number;
@@ -192,6 +241,86 @@ export class ApiRequestError extends Error {
   isStreamRejected(): boolean {
     return this.code === STREAM_NOT_ALLOWED_IN_FILE_ENGINE;
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function boolField(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Map GET /v1/auth/status `data`.
+ * A body that is not that status throws, so the settings row does not stay on 「状态未知」.
+ */
+export function mapAuthStatus(data: unknown): AuthStatusDto {
+  const row = asRecord(data);
+  if (!row) {
+    throw new ApiRequestError(502, {
+      code: 'AUTH_STATUS_UNMAPPED',
+      message: AUTH_STATUS_UNAVAILABLE,
+    });
+  }
+  const nested = asRecord(row.data);
+  const source =
+    row.loggedIn !== undefined ||
+    row.logged_in !== undefined ||
+    row.credentialsConfigured !== undefined ||
+    row.credentials_configured !== undefined ||
+    row.user !== undefined
+      ? row
+      : (nested ?? row);
+
+  const loggedIn = boolField(
+    source.loggedIn ?? source.logged_in ?? source.authenticated
+  );
+  const credentialsConfigured = boolField(
+    source.credentialsConfigured ?? source.credentials_configured
+  );
+  const userRecord = asRecord(source.user);
+  if (
+    loggedIn === undefined &&
+    credentialsConfigured === undefined &&
+    !userRecord
+  ) {
+    throw new ApiRequestError(502, {
+      code: 'AUTH_STATUS_UNMAPPED',
+      message: AUTH_STATUS_UNAVAILABLE,
+    });
+  }
+
+  const user: AuthUserDto | null = userRecord
+    ? {
+        userId: Number(userRecord.userId ?? userRecord.user_id ?? 0) || 0,
+        nickname:
+          typeof userRecord.nickname === 'string' ? userRecord.nickname : '',
+        avatarUrl:
+          typeof userRecord.avatarUrl === 'string'
+            ? userRecord.avatarUrl
+            : typeof userRecord.avatar_url === 'string'
+              ? userRecord.avatar_url
+              : null,
+        vipType: Number(userRecord.vipType ?? userRecord.vip_type ?? 0) || 0,
+      }
+    : null;
+
+  return {
+    loggedIn: loggedIn ?? Boolean(user),
+    credentialsConfigured,
+    user,
+    expiresAt:
+      typeof source.expiresAt === 'string'
+        ? source.expiresAt
+        : typeof source.expires_at === 'string'
+          ? source.expires_at
+          : null,
+    nickname: typeof source.nickname === 'string' ? source.nickname : undefined,
+    displayName:
+      typeof source.displayName === 'string' ? source.displayName : undefined,
+  };
 }
 
 export type HttpMethod = 'GET' | 'POST' | 'DELETE';
@@ -300,10 +429,9 @@ export async function requestJson(
   } catch (error) {
     throw new ApiRequestError(0, {
       code: 'UNREACHABLE',
-      message:
-        error instanceof Error
-          ? error.message
-          : '模块不可达。确认本机服务已启动。',
+      message: friendlyTransportMessage(
+        error instanceof Error ? error.message : ''
+      ),
       recoveryAction: 'start-module',
     });
   }

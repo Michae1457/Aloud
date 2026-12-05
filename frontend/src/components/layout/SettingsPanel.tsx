@@ -5,7 +5,13 @@ import { clsx } from 'clsx';
 import { useAppStore } from '@/store/app';
 import type { Theme } from '@/types';
 import { Button } from '@/components/ui/Button';
-import { getApiClient } from '@/api';
+import {
+  AUTH_LOGIN_UNAVAILABLE,
+  AUTH_QR_LOAD_FAILED,
+  AUTH_STATUS_UNAVAILABLE,
+  getApiClient,
+  officialAuthErrorMessage,
+} from '@/api';
 import type { AuthStatusDto, LoginStateDto } from '@/api/contracts';
 
 const THEMES: { id: Theme; label: string; color: string }[] = [
@@ -24,6 +30,9 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
   const setTheme = useAppStore((s) => s.setTheme);
 
   const [status, setStatus] = useState<AuthStatusDto | null>(null);
+  const [statusPhase, setStatusPhase] = useState<'loading' | 'ready' | 'error'>(
+    'loading'
+  );
   const [loginState, setLoginState] = useState<LoginStateDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,14 +52,17 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       const next = await getApiClient().auth.getStatus();
       if (closedRef.current) return;
       setStatus(next);
-      if (next?.loggedIn) {
+      setStatusPhase('ready');
+      setError(null);
+      if (next.loggedIn) {
         setLoginState(null);
         stopPolling();
       }
-    } catch {
+    } catch (err) {
       if (closedRef.current) return;
       setStatus(null);
-      setError('无法读取官方登录状态');
+      setStatusPhase('error');
+      setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
     }
   }, [stopPolling]);
 
@@ -85,7 +97,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       stopPolling();
       setBusy(false);
       setLoginState(null);
-      setError(err instanceof Error ? err.message : '登录等待失败，请重试');
+      setError(officialAuthErrorMessage(err, '登录等待失败，请重试'));
     }
   }, [handleLoginState, stopPolling]);
 
@@ -104,16 +116,20 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       setLoginState(null);
       setBusy(false);
       setError(null);
+      setStatusPhase('loading');
 
       try {
         const next = await getApiClient().auth.getStatus();
         if (closedRef.current) return;
         setStatus(next);
-        if (next?.loggedIn) setLoginState(null);
-      } catch {
+        setStatusPhase('ready');
+        setError(null);
+        if (next.loggedIn) setLoginState(null);
+      } catch (err) {
         if (closedRef.current) return;
         setStatus(null);
-        setError('无法读取官方登录状态');
+        setStatusPhase('error');
+        setError(officialAuthErrorMessage(err, AUTH_STATUS_UNAVAILABLE));
       }
 
       try {
@@ -156,7 +172,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       stopPolling();
       setBusy(false);
       setLoginState(null);
-      setError(err instanceof Error ? err.message : '无法开始官方登录');
+      setError(officialAuthErrorMessage(err, AUTH_LOGIN_UNAVAILABLE));
     }
   };
 
@@ -240,9 +256,11 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                     ? nickname
                       ? `已登录 · ${nickname}`
                       : '已登录'
-                    : status
+                    : statusPhase === 'ready'
                       ? '未登录'
-                      : '状态未知'}
+                      : statusPhase === 'error'
+                        ? '未能读取'
+                        : '正在读取…'}
                 </span>
               </div>
 
@@ -256,13 +274,20 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
 
               {qrPending && (
                 <div className="space-y-2">
-                  {/* Data URL from /v1/auth — plain img avoids next/image remote config. */}
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={qrPending.qrDataUrl}
-                    alt="官方登录二维码"
-                    className="w-44 h-44 mx-auto bg-white rounded"
-                  />
+                  {qrPending.qrDataUrl ? (
+                    // Data URL from /v1/auth — plain img avoids next/image remote config.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={qrPending.qrDataUrl}
+                      alt="官方登录二维码"
+                      className="w-44 h-44 mx-auto bg-white rounded"
+                      onError={() => setError(AUTH_QR_LOAD_FAILED)}
+                    />
+                  ) : (
+                    <p className="text-xs text-text-muted text-center">
+                      {AUTH_QR_LOAD_FAILED}
+                    </p>
+                  )}
                   <p className="text-xs text-text-muted text-center">
                     使用网易云音乐 App 扫码登录
                   </p>
