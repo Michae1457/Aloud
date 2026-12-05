@@ -21,8 +21,8 @@ pub use audio::{
     SplitCueParams, BUFFER_FRAMES, BUFFER_MS, PARTNER_NEEDS_FILE, SAMPLE_RATE, SPLIT_NOTE,
 };
 pub use engine::{
-    route_name, set_devices, AssetRecord, ControlOp, CreateSession, DeckId, EngineOptions,
-    EngineState, FileEngine, HandoffFile, HandoffOfficial, Progress,
+    default_core_library_db, route_name, set_devices, AssetRecord, ControlOp, CreateSession,
+    DeckId, EngineOptions, EngineState, FileEngine, HandoffFile, HandoffOfficial, Progress,
 };
 pub use error::EngineError;
 pub use http::{router, serve_on};

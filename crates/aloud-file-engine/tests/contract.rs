@@ -1148,3 +1148,356 @@ async fn packaged_webview_can_read_health_on_ipv4_and_ipv6_loopback() {
         "{via_localhost}"
     );
 }
+
+/// After Hours lists Hayden's library, then `hand-off/to-file` and
+/// `decks/A/load` with that asset id and `overwrite: false`. The path is only
+/// in core's sqlite. Core is already on the file layer, so the engine must not
+/// wait on a second official stop.
+#[tokio::test]
+async fn packaged_library_wav_lands_on_deck_a() {
+    let dir = TempDir::new().unwrap();
+    let folder = dir.path().join("馬房前置");
+    std::fs::create_dir_all(&folder).unwrap();
+    let wav = folder.join("J C Richards.wav");
+    let other = folder.join("other.wav");
+    sine(&wav, 440.0);
+    sine(&other, 330.0);
+    let asset_id = "6f1c2a40-7b1e-4c1a-9d2e-0a6b5c4d3e2f";
+    let other_id = "11111111-2222-4333-8444-555555555555";
+    let library = dir.path().join("aloud.db");
+    seed_core_library(
+        &library,
+        &[
+            LibraryRow {
+                id: asset_id,
+                path: &wav,
+                title: "J C Richards",
+                format: "wav",
+                exists: true,
+            },
+            LibraryRow {
+                id: other_id,
+                path: &other,
+                title: "Other",
+                format: "wav",
+                exists: true,
+            },
+        ],
+    );
+
+    let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let core = spawn_mock_core("file", 500, Arc::clone(&posts)).await;
+    let engine = FileEngine::open(
+        &dir.path().join("engine.sqlite"),
+        EngineOptions {
+            audio: AudioPreference::Null,
+            library_db: Some(library),
+            core_base: Some(core),
+            ..EngineOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let addr = serve_on(engine.clone(), "127.0.0.1:0").await.unwrap();
+
+    let handoff_body = format!(r#"{{"fileId":"{asset_id}","assetId":"{asset_id}","deck":"A"}}"#);
+    let (status, text) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        http(
+            &addr,
+            "POST",
+            "/v1/playback/hand-off/to-file",
+            Some(&handoff_body),
+        ),
+    )
+    .await
+    .expect("hand-off must not wait on a second core stop");
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        !text.contains("馬房"),
+        "filesystem path must stay off the response: {text}"
+    );
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let load_body = format!(r#"{{"fileId":"{asset_id}","overwrite":false}}"#);
+    let (status, text) = http(&addr, "POST", "/v1/engine/decks/A/load", Some(&load_body)).await;
+    assert_eq!(status, 200, "{text}");
+    let state = engine.state().await;
+    assert_eq!(state.layer, "file");
+    assert!(!state.file_sounding);
+    assert!(!state.official_sounding);
+    assert!(!state.dual_deck);
+    assert_eq!(state.decks.a.file_id.as_deref(), Some(asset_id));
+    assert_eq!(state.decks.a.title, "J C Richards");
+    assert!(!state.decks.a.playing);
+    assert!(state.decks.b.file_id.is_none());
+
+    let replace = format!(r#"{{"fileId":"{other_id}","overwrite":false}}"#);
+    let (status, text) = http(&addr, "POST", "/v1/engine/decks/A/load", Some(&replace)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("ENGINE_CONFLICT"), "{text}");
+    assert_eq!(
+        engine.state().await.decks.a.file_id.as_deref(),
+        Some(asset_id)
+    );
+}
+
+#[tokio::test]
+async fn library_rows_that_are_not_local_files_stay_off_the_deck() {
+    let dir = TempDir::new().unwrap();
+    let wav = dir.path().join("present.wav");
+    sine(&wav, 220.0);
+    let library = dir.path().join("aloud.db");
+    let missing_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let placeholder_id = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    let stream_id = "cccccccc-dddd-4eee-8fff-000000000000";
+    seed_core_library(
+        &library,
+        &[
+            LibraryRow {
+                id: placeholder_id,
+                path: &wav,
+                title: "Placeholder",
+                format: "wav",
+                exists: false,
+            },
+            LibraryRow {
+                id: stream_id,
+                path: Path::new("https://music.163.com/song/media"),
+                title: "Stream",
+                format: "mp3",
+                exists: true,
+            },
+        ],
+    );
+    let engine = FileEngine::open(
+        &dir.path().join("engine.sqlite"),
+        EngineOptions {
+            audio: AudioPreference::Null,
+            library_db: Some(library),
+            ..EngineOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let missing = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some(missing_id.into()),
+            deck: Some(DeckId::A),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "FILE_MISSING");
+
+    let placeholder = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some(placeholder_id.into()),
+            deck: Some(DeckId::A),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(placeholder.code, "FILE_MISSING");
+    assert!(placeholder.to_string().contains("云盘") || placeholder.to_string().contains("缺失"));
+
+    let stream = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some(stream_id.into()),
+            deck: Some(DeckId::A),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stream.code, STREAM_NOT_ALLOWED);
+    let state = engine.state().await;
+    assert_eq!(state.layer, "idle");
+    assert!(state.decks.a.file_id.is_none());
+}
+
+#[tokio::test]
+async fn fresh_core_handoff_still_gates_loading_a_library_file() {
+    let dir = TempDir::new().unwrap();
+    let wav = dir.path().join("a.wav");
+    sine(&wav, 440.0);
+    let asset_id = "6f1c2a40-7b1e-4c1a-9d2e-0a6b5c4d3e2f";
+    let library = dir.path().join("aloud.db");
+    seed_core_library(
+        &library,
+        &[LibraryRow {
+            id: asset_id,
+            path: &wav,
+            title: "J C Richards",
+            format: "wav",
+            exists: true,
+        }],
+    );
+    let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let core = spawn_mock_core("official", 409, Arc::clone(&posts)).await;
+    let engine = FileEngine::open(
+        &dir.path().join("engine.sqlite"),
+        EngineOptions {
+            audio: AudioPreference::Null,
+            library_db: Some(library),
+            core_base: Some(core),
+            ..EngineOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let err = engine
+        .handoff_to_file(HandoffFile {
+            file_id: Some(asset_id.into()),
+            asset_id: Some(asset_id.into()),
+            deck: Some(DeckId::A),
+            ..HandoffFile::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ENGINE_HANDOFF_FAILED");
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let state = engine.state().await;
+    assert_eq!(state.layer, "idle");
+    assert!(state.decks.a.file_id.is_none());
+    assert!(!state.file_sounding);
+    assert!(!state.official_sounding);
+}
+
+struct LibraryRow<'a> {
+    id: &'a str,
+    path: &'a Path,
+    title: &'a str,
+    format: &'a str,
+    exists: bool,
+}
+
+fn seed_core_library(db: &Path, rows: &[LibraryRow<'_>]) {
+    let script = r#"
+import sqlite3, sys, json
+db = sys.argv[1]
+rows = json.loads(sys.argv[2])
+conn = sqlite3.connect(db)
+conn.execute(
+    """CREATE TABLE IF NOT EXISTS assets (
+        id TEXT PRIMARY KEY NOT NULL,
+        file_path TEXT NOT NULL UNIQUE,
+        filename TEXT NOT NULL,
+        title TEXT,
+        artist TEXT,
+        album TEXT,
+        duration_ms INTEGER NOT NULL,
+        format TEXT NOT NULL,
+        sample_rate INTEGER,
+        bit_depth INTEGER,
+        bitrate_kbps INTEGER,
+        file_size INTEGER NOT NULL,
+        imported_at TEXT NOT NULL,
+        file_modified_at TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        file_exists INTEGER NOT NULL DEFAULT 1
+    )"""
+)
+for row in rows:
+    conn.execute(
+        """INSERT OR REPLACE INTO assets (
+            id, file_path, filename, title, artist, album, duration_ms, format,
+            sample_rate, bit_depth, bitrate_kbps, file_size, imported_at,
+            file_modified_at, content_hash, file_exists
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            row["id"], row["path"], row["filename"], row["title"], row["artist"], None,
+            1000, row["format"], 44100, 16, None, row["size"],
+            "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", row["id"],
+            1 if row["exists"] else 0,
+        ),
+    )
+conn.commit()
+"#;
+    let payload: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "path": row.path.display().to_string(),
+                "filename": row.path.file_name().and_then(|name| name.to_str()).unwrap_or(row.title),
+                "title": row.title,
+                "artist": "Local",
+                "format": row.format,
+                "size": std::fs::metadata(row.path).map(|meta| meta.len()).unwrap_or(1),
+                "exists": row.exists,
+            })
+        })
+        .collect();
+    let output = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(db)
+        .arg(serde_json::to_string(&payload).unwrap())
+        .output()
+        .expect("python3");
+    assert!(
+        output.status.success(),
+        "seed library: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+async fn spawn_mock_core(
+    layer: &'static str,
+    post_status: u16,
+    posts: Arc<std::sync::atomic::AtomicUsize>,
+) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let posts = Arc::clone(&posts);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let n = socket.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|mark| mark == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let (status, body) = if req.starts_with("GET /v1/playback/layer") {
+                    (
+                        200u16,
+                        format!(
+                            r#"{{"success":true,"data":{{"activeLayer":"{layer}","handoffState":"idle","officialAvailable":true,"fileAvailable":true}}}}"#
+                        ),
+                    )
+                } else if req.starts_with("POST /v1/playback/hand-off/to-file") {
+                    posts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if layer == "file" {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    }
+                    (
+                        post_status,
+                        r#"{"success":false,"error":{"code":"PLAYBACK_HANDOFF_TARGET_NOT_READY","message":"busy"}}"#
+                            .to_string(),
+                    )
+                } else {
+                    (404, r#"{"success":false}"#.to_string())
+                };
+                let reason = if status == 200 { "OK" } else { "ERR" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
