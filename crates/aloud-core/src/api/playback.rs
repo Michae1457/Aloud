@@ -13,6 +13,8 @@ use crate::state::AppState;
 pub async fn layer_state(
     State(state): State<AppState>,
 ) -> (StatusCode, Json<ApiResponse<PlaybackLayerState>>) {
+    // File engine may come up after core; refresh before reporting.
+    let _ = state.refresh_file_availability().await;
     let layer_state = state.playback.layer.get_state().await;
     ok(layer_state)
 }
@@ -42,6 +44,20 @@ pub async fn handoff_to_file(
             ErrorCode::PlaybackHandoffNoLocalFile,
             format!("No local file found for asset: {}", request.asset_id),
         );
+    }
+
+    // Engine may start after core; refresh before the readiness gate.
+    let _ = state.refresh_file_availability().await;
+
+    if !state
+        .playback
+        .layer
+        .is_layer_available(aloud_types::PlaybackLayer::File)
+    {
+        return err(PlaybackError::HandoffTargetNotReady(
+            "File engine not available".into(),
+        )
+        .into());
     }
 
     match state.playback.handoff.handoff_to_file(request).await {
@@ -110,9 +126,61 @@ pub async fn handoff_to_official(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::health::health_check;
     use crate::config::Config;
     use crate::state::AppState;
+    use aloud_types::Asset;
     use axum::http::StatusCode;
+    use axum::{routing::get, Json as AxumJson, Router};
+    use chrono::Utc;
+    use serde_json::{json, Value};
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    async fn spawn_file_engine_health() -> String {
+        async fn ok_health() -> AxumJson<Value> {
+            AxumJson(json!({
+                "ok": true,
+                "data": { "service": "aloud-file-engine", "bufferMs": 10 }
+            }))
+        }
+        let app = Router::new()
+            .route("/v1/health", get(ok_health))
+            .route("/health", get(ok_health));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("{addr}")
+    }
+
+    async fn insert_test_asset(state: &AppState) -> Uuid {
+        let id = Uuid::new_v4();
+        let asset = Asset {
+            id,
+            filename: "handoff-test.flac".to_string(),
+            title: Some("Handoff Test".to_string()),
+            artist: Some("Test Artist".to_string()),
+            album: None,
+            duration_ms: 180_000,
+            format: "flac".to_string(),
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            bitrate_kbps: None,
+            file_size: 1_000_000,
+            imported_at: Utc::now(),
+            file_modified_at: Utc::now(),
+            content_hash: format!("hash-{id}"),
+            file_exists: true,
+        };
+        state
+            .db
+            .insert_asset(&asset, "/tmp/handoff-test.flac")
+            .await
+            .expect("insert asset");
+        id
+    }
 
     #[tokio::test]
     async fn to_official_returns_non_2xx_when_target_not_ready() {
@@ -133,5 +201,114 @@ mod tests {
         assert!(!body.success);
         let err = body.error.expect("error envelope");
         assert_eq!(err.code, ErrorCode::PlaybackHandoffTargetNotReady);
+    }
+
+    #[tokio::test]
+    async fn unreachable_file_engine_keeps_health_layer_and_to_file_not_ready() {
+        let config = Config::for_testing();
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        let Json(health) = health_check(State(state.clone())).await;
+        assert!(health.success);
+        assert!(
+            !health.data.expect("health data").components.file_engine,
+            "fileEngine must be false when probe target is down"
+        );
+
+        let (status, Json(layer)) = layer_state(State(state.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(layer.success);
+        assert!(
+            !layer.data.expect("layer data").file_available,
+            "fileAvailable must be false when probe target is down"
+        );
+
+        let asset_id = insert_test_asset(&state).await;
+        let (status, Json(body)) = handoff_to_file(
+            State(state),
+            Json(HandoffToFileRequest {
+                asset_id,
+                resume_position_ms: 0,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!body.success);
+        let err = body.error.expect("error envelope");
+        assert_eq!(err.code, ErrorCode::PlaybackHandoffTargetNotReady);
+        assert!(
+            err.message.contains("File engine not available"),
+            "unexpected message: {}",
+            err.message
+        );
+    }
+
+    #[tokio::test]
+    async fn healthy_file_engine_sets_flags_and_clears_to_file_readiness_gate() {
+        let addr = spawn_file_engine_health().await;
+        let mut config = Config::for_testing();
+        config.file_engine_addr = addr;
+
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        let Json(health) = health_check(State(state.clone())).await;
+        assert!(health.success);
+        assert!(
+            health.data.expect("health data").components.file_engine,
+            "fileEngine must be true when /v1/health returns ok"
+        );
+
+        let (status, Json(layer)) = layer_state(State(state.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(layer.success);
+        assert!(
+            layer.data.expect("layer data").file_available,
+            "fileAvailable must be true when file engine is healthy"
+        );
+
+        let asset_id = insert_test_asset(&state).await;
+        let (status, Json(body)) = handoff_to_file(
+            State(state),
+            Json(HandoffToFileRequest {
+                asset_id,
+                resume_position_ms: 0,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "to-file must clear readiness gate when engine is healthy; body={body:?}"
+        );
+        assert!(body.success);
+        let response = body.data.expect("handoff response");
+        assert!(response.success);
+        assert_eq!(response.to_layer, aloud_types::PlaybackLayer::File);
+    }
+
+    #[tokio::test]
+    async fn health_envelope_ok_false_does_not_mark_file_ready() {
+        async fn bad_health() -> AxumJson<Value> {
+            AxumJson(json!({ "ok": false, "data": { "service": "aloud-file-engine" } }))
+        }
+        let app = Router::new().route("/v1/health", get(bad_health));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut config = Config::for_testing();
+        config.file_engine_addr = format!("{addr}");
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        let Json(health) = health_check(State(state.clone())).await;
+        assert!(!health.data.expect("data").components.file_engine);
+
+        let (_, Json(layer)) = layer_state(State(state)).await;
+        assert!(!layer.data.expect("data").file_available);
     }
 }

@@ -88,14 +88,18 @@ impl AppState {
     ///
     /// Keychain is probed with a fail-fast timeout inside official.start().
     /// HTTP/WS still come up when keychain is denied or official play is not ready.
+    /// File-engine readiness is probed at the configured / default address.
     pub async fn initialize(&self) -> Result<(), anyhow::Error> {
         self.official.start().await?;
 
         let official_available = self.refresh_official_availability().await;
+        let file_available = self.refresh_file_availability().await;
 
         tracing::info!(
-            "Services initialized. Official playback available: {}. Scrobble: {}",
+            "Services initialized. Official playback available: {}. File engine available: {} ({}). Scrobble: {}",
             official_available,
+            file_available,
+            self.config.file_engine_url(),
             self.config.scrobble_url()
         );
 
@@ -110,6 +114,17 @@ impl AppState {
             .set_official_available(official_available)
             .await;
         official_available
+    }
+
+    /// Recompute file layer availability by probing Wesley's documented health routes.
+    pub async fn refresh_file_availability(&self) -> bool {
+        let file_available =
+            crate::file_engine::probe_healthy(&self.config.file_engine_url()).await;
+        self.playback
+            .layer
+            .set_file_available(file_available)
+            .await;
+        file_available
     }
 
     /// Shutdown services.
