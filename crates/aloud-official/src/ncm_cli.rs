@@ -1009,10 +1009,12 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 fn parse_search_tracks(v: &Value, limit: u32) -> (Vec<OfficialTrack>, u32) {
     let items = extract_song_array(v);
-    let total = first_i64(v, &["total", "songCount", "count"])
+    // Live ncm-cli 0.1.7 search envelope: { code, data: { recordCount, records } }.
+    let total = first_i64(v, &["total", "songCount", "count", "recordCount"])
         .or_else(|| {
-            v.get("data")
-                .and_then(|d| first_i64(d, &["total", "songCount", "count"]))
+            v.get("data").and_then(|d| {
+                first_i64(d, &["recordCount", "total", "songCount", "count"])
+            })
         })
         .unwrap_or(items.len() as i64)
         .max(0) as u32;
@@ -1091,9 +1093,17 @@ pub fn parse_official_track(item: &Value) -> Option<OfficialTrack> {
         })
         .unwrap_or(0);
 
+    // Live track objects expose coverImgUrl (playlist summaries already mapped this).
     let cover_url = first_string(
         item,
-        &["coverUrl", "cover_url", "albumPic", "picUrl", "cover"],
+        &[
+            "coverUrl",
+            "cover_url",
+            "coverImgUrl",
+            "albumPic",
+            "picUrl",
+            "cover",
+        ],
     )
     .filter(|u| !u.is_empty());
     // Never pass through raw stream URLs if a cover field was mislabeled.
@@ -1196,7 +1206,12 @@ fn parse_official_playlist(item: &Value, kind: OfficialPlaylistKind) -> Option<O
         !u.is_empty() && !lower.contains("stream") && !lower.contains("/song/media")
     });
 
-    let creator = first_string(item, &["creator", "nickname", "userName", "owner"]).or_else(|| {
+    // Live playlists include creatorNickName; plain "creator" is often empty.
+    let creator = first_string(
+        item,
+        &["creatorNickName", "creator", "nickname", "userName", "owner"],
+    )
+    .or_else(|| {
         item.get("creator")
             .and_then(|c| first_string(c, &["nickname", "name", "userName"]))
     });
@@ -1212,6 +1227,8 @@ fn parse_official_playlist(item: &Value, kind: OfficialPlaylistKind) -> Option<O
 }
 
 fn parse_lyrics(v: &Value, track_id: &str) -> TrackLyricsResponse {
+    // Live envelope: data.lyric (scrolling), data.transLyric (translation),
+    // data.txtLyric (non-scrolling). Prefer lyric; txtLyric only when lyric is empty.
     let lyrics = first_string(
         v,
         &["lyrics", "lyric", "lrc", "lrcContent", "lrc_content", "text"],
@@ -1224,6 +1241,8 @@ fn parse_lyrics(v: &Value, track_id: &str) -> TrackLyricsResponse {
         v.get("lrc")
             .and_then(|d| first_string(d, &["lyric", "lyrics", "text"]))
     })
+    .or_else(|| first_string(v, &["txtLyric"]))
+    .or_else(|| v.get("data").and_then(|d| first_string(d, &["txtLyric"])))
     .unwrap_or_default();
 
     let translated_lyrics = first_string(
@@ -1231,6 +1250,7 @@ fn parse_lyrics(v: &Value, track_id: &str) -> TrackLyricsResponse {
         &[
             "translatedLyrics",
             "translated_lyrics",
+            "transLyric",
             "tlyric",
             "translatedLyric",
         ],
@@ -1239,7 +1259,13 @@ fn parse_lyrics(v: &Value, track_id: &str) -> TrackLyricsResponse {
         v.get("data").and_then(|d| {
             first_string(
                 d,
-                &["translatedLyrics", "tlyric", "translatedLyric", "translated"],
+                &[
+                    "translatedLyrics",
+                    "transLyric",
+                    "tlyric",
+                    "translatedLyric",
+                    "translated",
+                ],
             )
         })
     })
@@ -1368,6 +1394,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_playlist_maps_creator_nick_name() {
+        // Live ncm-cli playlist objects: creator empty, creatorNickName set.
+        let v = serde_json::json!({
+            "code": 200,
+            "data": {
+                "records": [{
+                    "encryptedId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "晨跑歌单",
+                    "trackCount": 8,
+                    "coverImgUrl": "https://example.com/pl-cover.jpg",
+                    "creator": "",
+                    "creatorNickName": "ExampleUser"
+                }]
+            }
+        });
+        let list = parse_playlists(&v, OfficialPlaylistKind::Created);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].creator.as_deref(), Some("ExampleUser"));
+        assert_eq!(
+            list[0].cover_url.as_deref(),
+            Some("https://example.com/pl-cover.jpg")
+        );
+    }
+
+    #[test]
     fn parse_lyrics_lrc_shape() {
         let v = serde_json::json!({
             "lrc": { "lyric": "[00:01.00] hello" },
@@ -1376,6 +1427,40 @@ mod tests {
         let lyrics = parse_lyrics(&v, "abc");
         assert!(lyrics.lyrics.contains("hello"));
         assert_eq!(lyrics.translated_lyrics.as_deref(), Some("[00:01.00] 你好"));
+    }
+
+    #[test]
+    fn parse_lyrics_official_data_envelope() {
+        // Live: data.lyric, data.transLyric, data.txtLyric.
+        let v = serde_json::json!({
+            "code": 200,
+            "data": {
+                "lyric": "[00:01.00] scrolling line",
+                "transLyric": "[00:01.00] translated line",
+                "txtLyric": "plain non-scrolling"
+            }
+        });
+        let lyrics = parse_lyrics(&v, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(lyrics.lyrics, "[00:01.00] scrolling line");
+        assert_eq!(
+            lyrics.translated_lyrics.as_deref(),
+            Some("[00:01.00] translated line")
+        );
+    }
+
+    #[test]
+    fn parse_lyrics_txt_lyric_fallback_when_lyric_empty() {
+        let v = serde_json::json!({
+            "code": 200,
+            "data": {
+                "lyric": "",
+                "transLyric": null,
+                "txtLyric": "plain lyrics only"
+            }
+        });
+        let lyrics = parse_lyrics(&v, "cccccccccccccccccccccccccccccccc");
+        assert_eq!(lyrics.lyrics, "plain lyrics only");
+        assert!(lyrics.translated_lyrics.is_none());
     }
 
     #[test]
@@ -1443,5 +1528,76 @@ mod tests {
         assert!(track.playable);
         assert_eq!(track.duration_ms, 200_000);
         assert_eq!(track.artist, "THOME");
+    }
+
+    #[test]
+    fn parse_official_track_maps_cover_img_url() {
+        // Live search / daily / playlist-track objects use coverImgUrl.
+        let item = serde_json::json!({
+            "encryptedId": "563CB2ED085B5CBE6C8776A20DFF9991",
+            "originalId": 1847219367,
+            "name": "Beautiful",
+            "artists": [{"name": "THOME"}],
+            "duration": 200000,
+            "coverImgUrl": "https://example.com/track-cover.jpg",
+            "visible": true,
+            "playFlag": true,
+            "plLevel": "standard",
+            "freeTrailFlag": false
+        });
+        let track = parse_official_track(&item).unwrap();
+        assert_eq!(
+            track.cover_url.as_deref(),
+            Some("https://example.com/track-cover.jpg")
+        );
+        assert!(track.playable);
+    }
+
+    #[test]
+    fn parse_search_uses_data_record_count_for_total() {
+        // Live envelope: { code, data: { recordCount, records } }.
+        // Without recordCount, total collapses to page size and hasMore stays false.
+        let v = serde_json::json!({
+            "code": 200,
+            "data": {
+                "recordCount": 305,
+                "records": [
+                    {
+                        "encryptedId": "563CB2ED085B5CBE6C8776A20DFF9991",
+                        "originalId": 1847219367,
+                        "name": "Beautiful",
+                        "artists": [{"name": "THOME"}],
+                        "duration": 200000,
+                        "coverImgUrl": "https://example.com/a.jpg",
+                        "visible": true,
+                        "playFlag": true,
+                        "plLevel": "standard",
+                        "freeTrailFlag": false
+                    },
+                    {
+                        "encryptedId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "originalId": 1,
+                        "name": "Other",
+                        "artists": [{"name": "X"}],
+                        "duration": 100000,
+                        "coverImgUrl": "https://example.com/b.jpg",
+                        "visible": true,
+                        "playFlag": true,
+                        "plLevel": "standard",
+                        "freeTrailFlag": false
+                    }
+                ]
+            }
+        });
+        let (tracks, total) = parse_search_tracks(&v, 2);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(total, 305);
+        assert_eq!(
+            tracks[0].cover_url.as_deref(),
+            Some("https://example.com/a.jpg")
+        );
+        // Mimic CatalogSearchResponse has_more: offset 0 + page < total.
+        let has_more = (0u64 + tracks.len() as u64) < total as u64;
+        assert!(has_more);
     }
 }
