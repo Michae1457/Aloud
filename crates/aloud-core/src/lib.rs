@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod config;
+pub mod file_engine;
 pub mod server;
 pub mod state;
 pub mod ws;

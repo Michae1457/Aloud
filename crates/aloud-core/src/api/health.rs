@@ -20,12 +20,13 @@ pub async fn health_check(State(state): State<AppState>) -> Json<ApiResponse<Hea
         .unwrap_or(false);
 
     let db_healthy = state.db.get_config("schema_version").await.is_ok();
+    let file_engine = state.refresh_file_availability().await;
 
     let components = ComponentHealth {
         database: db_healthy,
         official_service: state.official.credentials.has_app_credentials(),
         mpv: mpv_healthy,
-        file_engine: false,
+        file_engine,
         auth_configured: state.official.credentials.has_app_credentials(),
     };
 

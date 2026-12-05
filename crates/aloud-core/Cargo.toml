@@ -44,7 +44,9 @@ once_cell = { workspace = true }
 # Directory paths
 dirs = "5.0"
 
+# HTTP client (file-engine readiness probe)
+reqwest = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-reqwest = { workspace = true }

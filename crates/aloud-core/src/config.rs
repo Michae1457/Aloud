@@ -3,6 +3,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::file_engine::{
+    file_engine_base_url, normalize_file_engine_addr, DEFAULT_FILE_ENGINE_ADDR,
+};
+
 /// Default Nolan listen base (scrobble target). Not aloud-core's own port.
 pub const DEFAULT_NOLAN_BASE: &str = "http://127.0.0.1:8787";
 /// Scrobble path on Nolan (unchanged unless Nolan documents otherwise).
@@ -23,6 +27,8 @@ pub struct Config {
     pub log_level: String,
     /// Nolan listen service base URL (scrobble destination).
     pub nolan_base: String,
+    /// Wesley file-engine host:port (default `127.0.0.1:8742`).
+    pub file_engine_addr: String,
 }
 
 impl Default for Config {
@@ -38,6 +44,7 @@ impl Default for Config {
             cors_enabled: true,
             log_level: "info".to_string(),
             nolan_base: DEFAULT_NOLAN_BASE.to_string(),
+            file_engine_addr: DEFAULT_FILE_ENGINE_ADDR.to_string(),
         }
     }
 }
@@ -50,6 +57,11 @@ impl Config {
             self.nolan_base.trim_end_matches('/'),
             SCROBBLE_PATH
         )
+    }
+
+    /// Base URL for probing Wesley's file engine (`http://host:port`).
+    pub fn file_engine_url(&self) -> String {
+        file_engine_base_url(&self.file_engine_addr)
     }
 
     /// Create config from environment variables.
@@ -87,10 +99,20 @@ impl Config {
             }
         }
 
+        // Same names as the file-engine / Tauri launcher; URL form is accepted.
+        if let Ok(raw) = std::env::var("ALOUD_FILE_ENGINE_ADDR")
+            .or_else(|_| std::env::var("ALOUD_FILE_ENGINE_URL"))
+        {
+            config.file_engine_addr = normalize_file_engine_addr(Some(&raw));
+        }
+
         config
     }
 
     /// Create config for testing (in-memory database).
+    ///
+    /// File-engine probe target is intentionally unreachable so readiness
+    /// stays false unless a test overrides `file_engine_addr`.
     pub fn for_testing() -> Self {
         Self {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -99,6 +121,7 @@ impl Config {
             cors_enabled: true,
             log_level: "debug".to_string(),
             nolan_base: DEFAULT_NOLAN_BASE.to_string(),
+            file_engine_addr: "127.0.0.1:1".to_string(),
         }
     }
 
@@ -125,11 +148,14 @@ mod tests {
             "http://127.0.0.1:8787/v1/listen/events/scrobble"
         );
         assert!(!config.scrobble_url().contains("19876"));
+        assert_eq!(config.file_engine_addr, DEFAULT_FILE_ENGINE_ADDR);
+        assert_eq!(config.file_engine_url(), "http://127.0.0.1:8742");
     }
 
     #[test]
     fn test_testing_config() {
         let config = Config::for_testing();
         assert_eq!(config.bind_addr.port(), 0);
+        assert_eq!(config.file_engine_addr, "127.0.0.1:1");
     }
 }
