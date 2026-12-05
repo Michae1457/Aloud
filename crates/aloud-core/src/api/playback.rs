@@ -60,6 +60,11 @@ pub async fn handoff_to_file(
         .into());
     }
 
+    // HARD CONSTRAINT: layers must never stack. Stop official streaming
+    // (ncm-cli stop + owned-mpv cleanup only) before the file layer becomes active.
+    // Reuses the same path as POST /v1/official-player/stop; never global pkill.
+    let _ = state.official.player.stop().await;
+
     match state.playback.handoff.handoff_to_file(request).await {
         Ok(response) if response.success => ok(response),
         Ok(response) => err(ApiError::new(
@@ -127,13 +132,17 @@ pub async fn handoff_to_official(
 mod tests {
     use super::*;
     use crate::api::health::health_check;
+    use crate::api::official_player::{play, state as official_state};
     use crate::config::Config;
     use crate::state::AppState;
-    use aloud_types::Asset;
+    use aloud_official::NcmCli;
+    use aloud_types::{Asset, PlayRequest, PlayState, PlaybackLayer};
     use axum::http::StatusCode;
     use axum::{routing::get, Json as AxumJson, Router};
     use chrono::Utc;
     use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use tokio::net::TcpListener;
     use uuid::Uuid;
 
@@ -180,6 +189,29 @@ mod tests {
             .await
             .expect("insert asset");
         id
+    }
+
+    /// Fake `ncm-cli` that records `stop` argv and otherwise exits 0 with JSON ok.
+    fn install_fake_ncm_cli(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+        let log = dir.join("ncm-cli-calls.log");
+        let bin = dir.join("ncm-cli");
+        let script = format!(
+            r#"#!/bin/sh
+log="{log}"
+printf '%s\n' "$*" >> "$log"
+if [ "$1" = "stop" ]; then
+  printf '%s\n' '{{"success":true}}'
+  exit 0
+fi
+printf '%s\n' '{{"success":true,"status":"stopped"}}'
+exit 0
+"#,
+            log = log.display()
+        );
+        std::fs::write(&bin, script).expect("write fake ncm-cli");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake ncm-cli");
+        (bin, log)
     }
 
     #[tokio::test]
@@ -310,5 +342,114 @@ mod tests {
 
         let (_, Json(layer)) = layer_state(State(state)).await;
         assert!(!layer.data.expect("data").file_available);
+    }
+
+    #[tokio::test]
+    async fn to_file_stops_official_playback_before_file_layer_active() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake_bin, call_log) = install_fake_ncm_cli(tmp.path());
+
+        let addr = spawn_file_engine_health().await;
+        let mut config = Config::for_testing();
+        config.file_engine_addr = addr;
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        state
+            .official
+            .player
+            .set_cli(NcmCli::with_bin(fake_bin))
+            .await;
+        state.playback.layer.set_official_available(true).await;
+        state
+            .playback
+            .layer
+            .activate(PlaybackLayer::Official)
+            .await
+            .expect("activate official");
+
+        let asset_id = insert_test_asset(&state).await;
+        let (status, Json(body)) = handoff_to_file(
+            State(state.clone()),
+            Json(HandoffToFileRequest {
+                asset_id,
+                resume_position_ms: 1_500,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "body={body:?}");
+        assert!(body.success);
+
+        let log = std::fs::read_to_string(&call_log).expect("read ncm-cli log");
+        assert!(
+            log.lines()
+                .any(|line| line.split_whitespace().next() == Some("stop")),
+            "to-file must invoke official ncm-cli stop path; log={log:?}"
+        );
+
+        let (player_status, Json(player_body)) = official_state(State(state.clone())).await;
+        assert_eq!(player_status, StatusCode::OK);
+        let player_state = player_body.data.expect("player state");
+        assert_eq!(
+            player_state.state,
+            PlayState::Stopped,
+            "official must be silent after to-file"
+        );
+
+        assert_eq!(
+            state.playback.layer.active_layer().await,
+            PlaybackLayer::File
+        );
+
+        // LAYER_CONFLICT unchanged: direct official play while file layer is active.
+        let (play_status, Json(play_body)) = play(
+            State(state),
+            Json(PlayRequest {
+                track_id: "a".repeat(32),
+                original_id: Some(1),
+            }),
+        )
+        .await;
+        assert_eq!(play_status, StatusCode::CONFLICT);
+        assert_eq!(
+            play_body.error.expect("err").code,
+            ErrorCode::LayerConflict
+        );
+    }
+
+    #[tokio::test]
+    async fn to_file_readiness_gate_still_blocks_when_engine_down() {
+        let config = Config::for_testing();
+        let state = AppState::new(config).await.expect("state");
+        state.initialize().await.expect("init");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake_bin, call_log) = install_fake_ncm_cli(tmp.path());
+        state
+            .official
+            .player
+            .set_cli(NcmCli::with_bin(fake_bin))
+            .await;
+
+        let asset_id = insert_test_asset(&state).await;
+        let (status, Json(body)) = handoff_to_file(
+            State(state),
+            Json(HandoffToFileRequest {
+                asset_id,
+                resume_position_ms: 0,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body.error.expect("err").code,
+            ErrorCode::PlaybackHandoffTargetNotReady
+        );
+
+        let log = std::fs::read_to_string(&call_log).unwrap_or_default();
+        assert!(
+            !log.lines().any(|line| line.split_whitespace().next() == Some("stop")),
+            "must not stop official when to-file readiness gate fails; log={log:?}"
+        );
     }
 }
