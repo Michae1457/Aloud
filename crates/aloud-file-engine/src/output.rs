@@ -4,6 +4,12 @@
 //! device the locked split-cue route is left = mono main, right = mono cue.
 //! cpal (Apache-2.0) talks to the default device. A capture clock stands in
 //! when tests have no hardware, and a failed open falls back to the null clock.
+//!
+//! cpal 0.16's CoreAudio `Stream` is not `Send`: it owns an
+//! `AudioObjectPropertyListener` (`Box<dyn FnMut()>`), which is created and
+//! removed on one thread. Axum's router state must be `Send + Sync`, and
+//! `FileEngine` is that state, so the stream never leaves `aloud-file-output`.
+//! The engine only keeps a stop gate and a join handle.
 
 use crate::audio::{equal_power_mono, BUFFER_FRAMES, BUFFER_MS, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -14,7 +20,7 @@ use cpal::{
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -226,8 +232,67 @@ struct CaptureRun {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Wakes the audio thread so it can drop the cpal stream on that same thread.
+#[derive(Debug)]
+struct StopGate {
+    stopped: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl StopGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            stopped: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn signal(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|err| err.into_inner());
+        *stopped = true;
+        self.cv.notify_one();
+    }
+
+    fn wait(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|err| err.into_inner());
+        while !*stopped {
+            stopped = self.cv.wait(stopped).unwrap_or_else(|err| err.into_inner());
+        }
+    }
+}
+
+/// Join handle for the thread that owns the real output stream.
+///
+/// The handle is `Send`. The stream is not, and it is not stored here.
+#[derive(Debug)]
+struct DeviceOwner {
+    gate: Arc<StopGate>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DeviceOwner {
+    fn shutdown(&mut self) {
+        self.gate.signal();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DeviceOwner {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+struct OpenReport {
+    backend: String,
+    device_channels: u16,
+    sample_rate: u32,
+}
+
 pub(crate) struct OutputSlot {
-    stream: Option<cpal::Stream>,
+    device: Option<DeviceOwner>,
     capture: Option<CaptureRun>,
     samples: Arc<Mutex<Vec<f32>>>,
     backend: String,
@@ -237,10 +302,18 @@ pub(crate) struct OutputSlot {
     open: bool,
 }
 
+/// `OutputSlot` lives inside `FileEngine`. It must stay `Send` on macOS, where
+/// `cpal::Stream` is not.
+#[allow(dead_code)]
+fn assert_output_slot_send() {
+    fn assert<T: Send>() {}
+    assert::<OutputSlot>();
+}
+
 impl OutputSlot {
     pub(crate) fn closed() -> Self {
         Self {
-            stream: None,
+            device: None,
             capture: None,
             samples: Arc::new(Mutex::new(Vec::new())),
             backend: BACKEND_NULL.into(),
@@ -270,7 +343,9 @@ impl OutputSlot {
         self.route_channels = 0;
         self.device_channels = 0;
         self.sample_rate = 0;
-        self.stream.take();
+        if let Some(mut device) = self.device.take() {
+            device.shutdown();
+        }
         if let Some(capture) = self.capture.take() {
             capture.stop.store(true, Ordering::Release);
             if let Some(thread) = capture.thread {
@@ -298,12 +373,25 @@ impl OutputSlot {
         F: FnMut(usize) -> Pull + Send + 'static,
     {
         self.stop();
-        let opened = open_default_device(route_channels, pull)?;
-        self.backend = opened.backend;
+        let accept = Arc::new(AtomicBool::new(false));
+        let accept_worker = Arc::clone(&accept);
+        let (report, owner) = keep_on_thread("aloud-file-output", OPEN_TIMEOUT, move || {
+            build_default_device(route_channels, pull, accept_worker)
+        })?;
+        // Callbacks stay idle until this store. Timeout returns above, with the
+        // flag still clear, so that worker never pulls from the engine.
+        accept.store(true, Ordering::Release);
+        tracing::info!(
+            "本机输出已打开：{}，{} Hz，{} 声道",
+            report.backend,
+            report.sample_rate,
+            report.device_channels
+        );
+        self.backend = report.backend;
         self.route_channels = route_channels;
-        self.device_channels = opened.device_channels;
-        self.sample_rate = opened.sample_rate;
-        self.stream = Some(opened.stream);
+        self.device_channels = report.device_channels;
+        self.sample_rate = report.sample_rate;
+        self.device = Some(owner);
         self.open = true;
         Ok(())
     }
@@ -374,54 +462,82 @@ fn capture_loop(
     }
 }
 
-struct OpenedDevice {
-    stream: cpal::Stream,
-    accept: Arc<AtomicBool>,
-    backend: String,
-    device_channels: u16,
-    sample_rate: u32,
-}
-
 struct ChosenConfig {
     config: StreamConfig,
     format: SampleFormat,
 }
 
-fn open_default_device<F>(route_channels: u16, pull: F) -> Result<OpenedDevice, String>
+/// Run `build` on a fresh thread and leave `T` there until the owner is shut down.
+///
+/// `T` has no `Send` bound. That is the macOS fix: `cpal::Stream` is created,
+/// played, and dropped on this thread, and only the `Send` report is returned.
+fn keep_on_thread<T, R, B>(
+    name: &str,
+    timeout: Duration,
+    build: B,
+) -> Result<(R, DeviceOwner), String>
 where
-    F: FnMut(usize) -> Pull + Send + 'static,
+    T: 'static,
+    R: Send + 'static,
+    B: FnOnce() -> Result<(T, R), String> + Send + 'static,
 {
+    let gate = StopGate::new();
+    let gate_worker = Arc::clone(&gate);
     let (tx, rx) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("aloud-file-open".into())
+    let thread = thread::Builder::new()
+        .name(name.into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                build_default_device(route_channels, pull)
-            }));
-            let _ = tx.send(result);
+            let built = std::panic::catch_unwind(AssertUnwindSafe(build));
+            match built {
+                Ok(Ok((hold, report))) => {
+                    if tx.send(Ok(report)).is_err() {
+                        drop(hold);
+                        return;
+                    }
+                    gate_worker.wait();
+                    drop(hold);
+                }
+                Ok(Err(err)) => {
+                    let _ = tx.send(Err(err));
+                }
+                Err(_) => {
+                    let _ = tx.send(Err("打开输出设备时出错".into()));
+                }
+            }
         })
         .map_err(|err| format!("输出设备线程没有起来：{err}"))?;
-    // Detach. On timeout the worker drops the stream when the send fails.
-    drop(spawned);
-    match rx.recv_timeout(OPEN_TIMEOUT) {
-        Ok(Ok(Ok(opened))) => {
-            opened.accept.store(true, Ordering::Release);
-            tracing::info!(
-                "本机输出已打开：{}，{} Hz，{} 声道",
-                opened.backend,
-                opened.sample_rate,
-                opened.device_channels
-            );
-            Ok(opened)
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(report)) => Ok((
+            report,
+            DeviceOwner {
+                gate,
+                thread: Some(thread),
+            },
+        )),
+        Ok(Err(err)) => {
+            let _ = thread.join();
+            Err(err)
         }
-        Ok(Ok(Err(err))) => Err(err),
-        Ok(Err(_)) => Err("打开输出设备时出错".into()),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err("打开输出设备超时".into()),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err("打开输出设备时出错".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // Detach. A stuck CoreAudio open must not pin the engine. If the
+            // worker finishes later, the signal makes it drop the stream on
+            // this same thread instead of handing it back.
+            gate.signal();
+            drop(thread);
+            Err("打开输出设备超时".into())
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = thread.join();
+            Err("打开输出设备时出错".into())
+        }
     }
 }
 
-fn build_default_device<F>(route_channels: u16, pull: F) -> Result<OpenedDevice, String>
+fn build_default_device<F>(
+    route_channels: u16,
+    pull: F,
+    accept: Arc<AtomicBool>,
+) -> Result<(cpal::Stream, OpenReport), String>
 where
     F: FnMut(usize) -> Pull + Send + 'static,
 {
@@ -434,7 +550,6 @@ where
     let src_channels = route_channels.max(1) as usize;
     let device_channels = chosen.config.channels as usize;
     let device_rate = chosen.config.sample_rate.0;
-    let accept = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&accept);
     let mut user_pull = pull;
     let wrapped = move |frames: usize| {
@@ -474,13 +589,14 @@ where
     stream
         .play()
         .map_err(|err| format!("输出设备无法开始：{err}"))?;
-    Ok(OpenedDevice {
+    Ok((
         stream,
-        accept,
-        backend,
-        device_channels: device_channels as u16,
-        sample_rate: device_rate,
-    })
+        OpenReport {
+            backend,
+            device_channels: device_channels as u16,
+            sample_rate: device_rate,
+        },
+    ))
 }
 
 fn backend_label(device: &cpal::Device) -> String {
@@ -670,6 +786,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn stereo_map_keeps_left_main_and_right_cue() {
@@ -729,5 +849,113 @@ mod tests {
             Pull::Idle
         });
         assert!(dst.iter().all(|sample| *sample == 0.0));
+    }
+
+    /// Stand-in for cpal 0.16's CoreAudio stream: `*mut ()` is `!Send` and `!Sync`.
+    struct LocalStream {
+        _unsend: *mut (),
+        dropped: Option<mpsc::Sender<thread::ThreadId>>,
+    }
+
+    impl LocalStream {
+        fn new(dropped: mpsc::Sender<thread::ThreadId>) -> Self {
+            Self {
+                _unsend: std::ptr::null_mut(),
+                dropped: Some(dropped),
+            }
+        }
+    }
+
+    impl Drop for LocalStream {
+        fn drop(&mut self) {
+            if let Some(tx) = self.dropped.take() {
+                let _ = tx.send(thread::current().id());
+            }
+        }
+    }
+
+    #[test]
+    fn output_slot_and_file_engine_stay_send() {
+        assert_output_slot_send();
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<crate::engine::FileEngine>();
+        assert_send_sync::<Arc<crate::engine::FileEngine>>();
+        let slot = OutputSlot::closed();
+        thread::spawn(move || {
+            assert!(!slot.is_open());
+            assert_eq!(slot.info().backend, BACKEND_NULL);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn non_send_stream_stays_on_the_audio_thread() {
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let (report, owner) =
+            keep_on_thread("aloud-file-output", Duration::from_secs(2), move || {
+                let origin = thread::current().id();
+                Ok((LocalStream::new(dropped_tx), origin))
+            })
+            .unwrap();
+        assert_ne!(report, thread::current().id());
+        // The join handle moves to another thread. The stream value cannot.
+        thread::spawn(move || drop(owner)).join().unwrap();
+        let dropped_on = dropped_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(dropped_on, report);
+    }
+
+    #[test]
+    fn timed_out_open_still_drops_the_stream_on_its_thread() {
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let release = Arc::new(AtomicBool::new(false));
+        let release_worker = Arc::clone(&release);
+        let err = keep_on_thread::<LocalStream, (), _>(
+            "aloud-file-output",
+            Duration::from_millis(80),
+            move || {
+                while !release_worker.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok((LocalStream::new(dropped_tx), ()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "打开输出设备超时");
+        release.store(true, Ordering::Release);
+        let dropped_on = dropped_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_ne!(dropped_on, thread::current().id());
+    }
+
+    #[test]
+    fn failed_open_returns_the_device_error() {
+        let err = keep_on_thread::<LocalStream, (), _>(
+            "aloud-file-output",
+            Duration::from_secs(2),
+            || Err("没有默认输出设备".into()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "没有默认输出设备");
+    }
+
+    #[test]
+    fn panicked_open_is_reported_to_the_caller() {
+        let err = keep_on_thread::<(), (), _>("aloud-file-output", Duration::from_secs(2), || {
+            panic!("coreaudio");
+        })
+        .unwrap_err();
+        assert_eq!(err, "打开输出设备时出错");
+    }
+
+    #[test]
+    fn capture_stop_joins_and_clears_the_slot() {
+        let mut slot = OutputSlot::closed();
+        slot.open_capture(2, |_| Pull::Idle).unwrap();
+        assert!(slot.is_open());
+        assert_eq!(slot.info().backend, BACKEND_CAPTURE);
+        slot.stop();
+        assert!(!slot.is_open());
+        assert_eq!(slot.info().backend, BACKEND_NULL);
+        assert_eq!(slot.info().sample_rate, 0);
     }
 }
