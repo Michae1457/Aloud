@@ -104,6 +104,7 @@ export {
   OFFICIAL_IMPORT_PENDING,
   OFFICIAL_ORIGINAL_ID_NEXT_STEP,
   LOGIN_EXPIRED_NOTICE,
+  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
   OFFICIAL_PLAYBACK_NOT_READY,
   OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
   QUOTA_EXCEEDED_NOTICE,
@@ -131,4 +132,5 @@ export {
   invokeHandoffToOfficial,
   invokeOfficialPlayer,
   invokePickFiles,
+  openExternalUrl,
 } from './tauri';

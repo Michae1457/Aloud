@@ -14,6 +14,7 @@ import { useDecksStore } from '@/store/decks';
 import type { TrackVersion } from '@/types';
 import { Cover } from '@/components/ui/Cover';
 import { Button } from '@/components/ui/Button';
+import { OfficialLibraryGate } from '@/features/startup/OfficialLibraryGate';
 
 const PANEL_DESCRIPTION = '在这首歌里换版本，收听不中断。';
 const EMPTY_VERSIONS = '暂无其他版本。';
@@ -27,6 +28,7 @@ export function ParallelLivesPanel() {
   const setEngineSwitching = useAppStore((s) => s.setEngineSwitching);
   const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
   const setCurrentView = useAppStore((s) => s.setCurrentView);
+  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
   const currentTrack = usePlaybackStore((s) => s.state.currentTrack);
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
@@ -40,7 +42,7 @@ export function ParallelLivesPanel() {
   const floating = currentView === 'after-hours';
 
   useEffect(() => {
-    if (!parallelLivesTrackId) return;
+    if (!officialLoggedIn || !parallelLivesTrackId) return;
 
     const loadVersions = async () => {
       setLoading(true);
@@ -83,7 +85,7 @@ export function ParallelLivesPanel() {
     };
 
     loadVersions();
-  }, [parallelLivesTrackId, activeEngine, deckA.track, deckB.track]);
+  }, [officialLoggedIn, parallelLivesTrackId, activeEngine, deckA.track, deckB.track]);
 
   const handleVersionAction = (version: TrackVersion) => {
     switch (version.listenAction) {
@@ -185,6 +187,49 @@ export function ParallelLivesPanel() {
   };
 
   if (!parallelLivesTrackId) return null;
+
+  if (!officialLoggedIn) {
+    const unlogged = (
+      <>
+        <header
+          className={clsx(
+            'flex items-center justify-between gap-3',
+            floating ? 'px-3.5 pt-3.5 pb-2' : 'px-[22px] pt-5 pb-0'
+          )}
+        >
+          <h2
+            className={clsx(
+              'font-[560] text-text-primary',
+              floating ? 'text-sm' : 'text-[16px] tracking-[-0.02em]'
+            )}
+          >
+            Parallel Lives
+          </h2>
+          <button
+            type="button"
+            onClick={closeParallelLives}
+            className="p-1 text-text-secondary hover:text-text-primary"
+            aria-label="关闭"
+          >
+            <CloseIcon />
+          </button>
+        </header>
+        <div className={floating ? 'px-3.5 pt-2 pb-4' : 'px-[22px] pt-6 pb-8'}>
+          <OfficialLibraryGate />
+        </div>
+      </>
+    );
+
+    if (floating) {
+      return <div className="pl-float pl-float-login">{unlogged}</div>;
+    }
+
+    return (
+      <div className="pl-panel-unlogged flex h-full w-[380px] flex-shrink-0 flex-col">
+        {unlogged}
+      </div>
+    );
+  }
 
   const showConfirmFooter = Boolean(confirmingPreview || loadToDeckVersion);
   const empty = !loading && versions.length === 0;

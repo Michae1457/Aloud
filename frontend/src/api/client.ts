@@ -30,6 +30,7 @@ import {
   OFFICIAL_IMPORT_PENDING,
   OFFICIAL_PLAYBACK_NOT_READY,
   OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
+  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
   QUOTA_EXCEEDED_NOTICE,
   STREAM_NOT_ALLOWED_IN_FILE_ENGINE,
   STREAM_REJECTED_NEXT_STEP,
@@ -811,9 +812,7 @@ export async function createApiClient(
       if (cached?.playable === false) {
         throw new ApiRequestError(403, {
           code: 'PLAYBACK_TRACK_UNAVAILABLE',
-          message:
-            cached.unavailableReason ||
-            'Track is not playable on the official catalog',
+          message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
         });
       }
       await assertOfficialPlayAllowed();
@@ -880,9 +879,7 @@ export async function createApiClient(
       if (track.playable === false) {
         throw new ApiRequestError(403, {
           code: 'PLAYBACK_TRACK_UNAVAILABLE',
-          message:
-            track.unavailableReason ||
-            'Track is not playable on the official catalog',
+          message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
         });
       }
       trackCache.set(trackId, track);
@@ -921,9 +918,7 @@ export async function createApiClient(
         if (track.playable === false) {
           throw new ApiRequestError(409, {
             code: 'PLAYBACK_TRACK_UNAVAILABLE',
-            message:
-              track.unavailableReason ||
-              'Track is not playable on the official catalog',
+            message: OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
           });
         }
         tracks.push(track);

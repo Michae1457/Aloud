@@ -6,6 +6,7 @@ import {
   getApiClient,
   ApiRequestError,
   LOGIN_EXPIRED_NOTICE,
+  OFFICIAL_TRACK_UNPLAYABLE_NOTICE,
   QUOTA_EXCEEDED_NOTICE,
   STREAM_REJECTED_NEXT_STEP,
 } from '@/api';
@@ -19,6 +20,7 @@ import { SourceBadge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { TrackItem } from '@/components/ui/TrackItem';
 import { SearchBar } from './SearchBar';
+import { OfficialLibraryGate } from '@/features/startup/OfficialLibraryGate';
 import {
   enqueueOfficialTrack,
   formatLyricText,
@@ -44,6 +46,8 @@ export function QuietRoomView() {
   const openSettings = useAppStore((s) => s.openSettings);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const setPlayerNotice = useAppStore((s) => s.setPlayerNotice);
+  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
+  const overlayView = useAppStore((s) => s.overlayView);
 
   const [auth, setAuth] = useState<AuthGate>('unknown');
   const [quotaStopped, setQuotaStopped] = useState(false);
@@ -60,12 +64,13 @@ export function QuietRoomView() {
   const [lyricsOpen, setLyricsOpen] = useState(false);
 
   const { currentTrack } = playbackState;
-  const blocked = quotaStopped || auth !== 'in';
+  const blocked = quotaStopped || !officialLoggedIn || auth !== 'in';
 
   useEffect(() => {
+    if (!officialLoggedIn) return;
     const api = getApiClient();
     return api.queue.subscribeQueue(setQueue);
-  }, [setQueue]);
+  }, [officialLoggedIn, setQueue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -290,6 +295,24 @@ export function QuietRoomView() {
     if (result === 'quota') setQuotaStopped(true);
     if (result === 'relogin') setAuth('out');
   };
+
+  if (!officialLoggedIn) {
+    return (
+      <div
+        className="flex h-full flex-1 flex-col overflow-hidden"
+        data-surface="quiet-room-unlogged"
+      >
+        <header className="flex-shrink-0 px-7 pt-[18px] pb-1.5">
+          <h1 className="text-[20px] font-[560] leading-none tracking-[-0.03em] text-text-primary">
+            Quiet Room
+          </h1>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col justify-center overflow-auto px-7 py-5">
+          {overlayView === 'parallel-lives' ? null : <OfficialLibraryGate />}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-1 flex-col overflow-hidden">
@@ -1013,14 +1036,13 @@ function OfficialTrackRow({
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-text-primary">{track.title}</div>
         <div className="truncate text-sm text-text-secondary">{track.artist}</div>
+        {!playable ? (
+          <p className="mt-0.5 text-xs text-text-tertiary">{OFFICIAL_TRACK_UNPLAYABLE_NOTICE}</p>
+        ) : null}
       </div>
       {playable ? (
         <SourceBadge source={track.source} hasFile={track.fileConfirmed} />
-      ) : (
-        <span className="shrink-0 text-xs text-text-tertiary">
-          {track.unavailableReason || '不可播放'}
-        </span>
-      )}
+      ) : null}
       {playable && (
         <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
           <Button type="button" variant="ghost" size="sm" onClick={() => onPlay(track)}>

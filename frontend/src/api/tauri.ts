@@ -87,6 +87,21 @@ export async function invokeOfficialPlayer(
   return invoke('official_player', { action, body });
 }
 
+/**
+ * Open an http(s) URL in the system browser via the existing shell plugin.
+ * Used for the official authorization page. No secrets cross this boundary.
+ */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const invoke = getInvoke();
+  if (!invoke) return false;
+  try {
+    await invoke('plugin:shell|open', { path: url });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Opaque path tokens from the native picker (Hayden `pick_files`). */
 export async function invokePickFiles(): Promise<string[]> {
   const invoke = getInvoke();
