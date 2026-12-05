@@ -7,6 +7,7 @@ import {
   ApiRequestError,
   STREAM_REJECTED_NEXT_STEP,
 } from '@/api';
+import { markPracticeLive } from '@/lib/practiceHandoff';
 import { useAppStore } from '@/store/app';
 import type { TrackStructure, PartnerTrack } from '@/types';
 import { Cover } from '@/components/ui/Cover';
@@ -81,6 +82,7 @@ export function TeachStructureOverlay() {
     try {
       await api.playback.handoffToFile(fileId);
       await api.fileEngine.loadToDeck('A', fileId, true);
+      markPracticeLive();
       setActiveEngine('file');
       setCurrentView('after-hours');
       closeTeachStructure();

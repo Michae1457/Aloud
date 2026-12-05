@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/Button';
 import { TrackItem } from '@/components/ui/TrackItem';
 import { SearchBar } from './SearchBar';
 import { OfficialLibraryGate } from '@/features/startup/OfficialLibraryGate';
+import { markPracticeLive } from '@/lib/practiceHandoff';
 import {
   enqueueOfficialTrack,
   formatLyricText,
@@ -268,6 +269,7 @@ export function QuietRoomView() {
       }
       await api.playback.handoffToFile(assetId);
       await api.fileEngine.loadToDeck('A', assetId, true);
+      markPracticeLive();
       setActiveEngine('file');
       setCurrentView('after-hours');
     } catch (error) {

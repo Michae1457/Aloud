@@ -27,6 +27,14 @@ interface AppState {
   engineSwitchHint: string | null;
   teachTrack: Track | null;
   settingsOpen: boolean;
+  /**
+   * Official playback controls may mount only after the file layer is quiet.
+   * False while After Hours may be sounding, and while a leave is still
+   * preserving that layer.
+   */
+  fileLayerQuiet: boolean;
+  /** Leave path ran preserve. Return / re-entering the desk calls resumeSession. */
+  practicePreserved: boolean;
   /** One line on the player bar. `relogin` opens Settings official login. */
   playerNotice: string | null;
   playerNoticeAction: 'relogin' | null;
@@ -71,6 +79,8 @@ export const useAppStore = create<AppState>((set) => ({
   engineSwitchHint: null,
   teachTrack: null,
   settingsOpen: false,
+  fileLayerQuiet: true,
+  practicePreserved: false,
   playerNotice: null,
   playerNoticeAction: null,
 
@@ -105,6 +115,8 @@ export const useAppStore = create<AppState>((set) => ({
       overlayView: null,
       settingsOpen: false,
       activeEngine: 'file',
+      fileLayerQuiet: false,
+      practicePreserved: false,
       playerNotice: null,
       playerNoticeAction: null,
     }),
@@ -159,7 +171,17 @@ export const useAppStore = create<AppState>((set) => ({
   setPlayerNotice: (playerNotice, playerNoticeAction = null) =>
     set({ playerNotice, playerNoticeAction: playerNotice ? playerNoticeAction : null }),
   
-  setCurrentView: (currentView) => set({ currentView, overlayView: null }),
+  setCurrentView: (currentView) =>
+    set(
+      currentView === 'after-hours'
+        ? {
+            currentView,
+            overlayView: null,
+            fileLayerQuiet: false,
+            activeEngine: 'file',
+          }
+        : { currentView, overlayView: null }
+    ),
   
   setOverlayView: (overlayView) =>
     set((state) => ({

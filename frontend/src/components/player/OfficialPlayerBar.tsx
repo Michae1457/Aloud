@@ -5,6 +5,7 @@ import { usePlaybackStore } from '@/store/playback';
 import { useAppStore } from '@/store/app';
 import { useDecksStore } from '@/store/decks';
 import { ApiRequestError, getApiClient, officialShellFeedback } from '@/api';
+import { markPracticeLive } from '@/lib/practiceHandoff';
 import { Fader } from '@/features/after-hours/components/Fader';
 import type { Track } from '@/types';
 import { Cover } from '@/components/ui/Cover';
@@ -160,6 +161,7 @@ export function OfficialPlayerBar() {
       }
       await api.playback.handoffToFile(assetId);
       await api.fileEngine.loadToDeck('A', assetId, true);
+      markPracticeLive();
       setActiveEngine('file');
       setCurrentView('after-hours');
     } catch (error) {
@@ -176,12 +178,19 @@ export function OfficialPlayerBar() {
     const api = getApiClient();
     try {
       await api.player.stop();
+    } catch {
+      // Official output may already be idle.
+    }
+    // The desk effect must not resume a second time; this handler resumes
+    // after the official bar has unmounted.
+    useAppStore.setState({ practicePreserved: false });
+    setActiveEngine('file');
+    setCurrentView('after-hours');
+    try {
       await api.fileEngine.resumeSession();
     } catch {
       // navigate anyway
     }
-    setActiveEngine('file');
-    setCurrentView('after-hours');
   };
 
   if (!officialLoggedIn && (enteredViaBypass || !state.currentTrack)) {

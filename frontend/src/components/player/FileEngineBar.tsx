@@ -5,12 +5,12 @@ import { useAppStore } from '@/store/app';
 import { Cover } from '@/components/ui/Cover';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { savePracticeOnDesk } from '@/lib/practiceHandoff';
 import { PlayerBarNotice } from './PlayerBarNotice';
 
 export function FileEngineBar() {
   const deckA = useDecksStore((s) => s.deckA);
   const deckB = useDecksStore((s) => s.deckB);
-  const setCurrentView = useAppStore((s) => s.setCurrentView);
   const closeParallelLives = useAppStore((s) => s.closeParallelLives);
   const openParallelLives = useAppStore((s) => s.openParallelLives);
   const overlayView = useAppStore((s) => s.overlayView);
@@ -21,8 +21,8 @@ export function FileEngineBar() {
   const parallelOpen = overlayView === 'parallel-lives';
 
   const handleSaveAfterHours = () => {
-    setCurrentView('after-hours');
     closeParallelLives();
+    void savePracticeOnDesk();
   };
 
   return (
