@@ -34,6 +34,21 @@ export async function resolveCoreUrl(): Promise<string | null> {
   }
 }
 
+/**
+ * Practice-desk base for the packaged webview (`http://localhost:port`).
+ * Numeric loopback is mixed content from `tauri://localhost`.
+ */
+export async function resolveFileEngineUrl(): Promise<string | null> {
+  const invoke = getInvoke();
+  if (!invoke) return null;
+  try {
+    const url = await invoke<string>('get_file_engine_url');
+    return typeof url === 'string' ? url.replace(/\/$/, '') : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function invokePlaybackLayer(): Promise<unknown> {
   const invoke = getInvoke();
   if (!invoke) throw new Error('Not running inside the Tauri shell');

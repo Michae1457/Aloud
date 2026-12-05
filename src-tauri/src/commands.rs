@@ -46,6 +46,30 @@ pub async fn get_core_url(state: State<'_, AppState>) -> Result<String, String> 
     }
 }
 
+/// `http://localhost:port` for the practice desk. The packaged webview cannot
+/// use the numeric loopback address, so this is not `get_core_url`'s shape.
+#[command]
+pub async fn get_file_engine_url(state: State<'_, AppState>) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // Subscribe before reading so a publish between the read and the wait
+        // is not lost.
+        let notified = state.file_engine_ready.notified();
+        if let Some(url) = state
+            .file_engine_url
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+        {
+            return Ok(url);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("file-engine url unavailable".into());
+        }
+        let _ = tokio::time::timeout_at(deadline, notified).await;
+    }
+}
+
 /// GET /v1/playback/layer — active playback layer (official | file | none).
 #[command]
 pub async fn playback_layer(state: State<'_, AppState>) -> Result<Value, String> {
@@ -85,7 +109,12 @@ pub async fn official_player(
         "queue_clear" => "/v1/official-player/queue/clear",
         other => return Err(format!("Unknown official-player action: {other}")),
     };
-    core_post(&state, path, body.unwrap_or(Value::Object(Default::default()))).await
+    core_post(
+        &state,
+        path,
+        body.unwrap_or(Value::Object(Default::default())),
+    )
+    .await
 }
 
 /// Open native file picker for audio files.

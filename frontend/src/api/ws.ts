@@ -34,6 +34,7 @@ export class MultiplexWs {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private ignoreClose = false;
 
   constructor(url: string, options: MultiplexWsOptions) {
     this.url = url;
@@ -87,6 +88,10 @@ export class MultiplexWs {
     this.socket.onclose = () => {
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = null;
+      if (this.ignoreClose) {
+        this.ignoreClose = false;
+        return;
+      }
       this.scheduleReconnect();
     };
 
@@ -133,6 +138,40 @@ export class MultiplexWs {
     this.listeners.get('*')?.forEach((listener) =>
       listener({ channel, payload })
     );
+  }
+
+  /** Point a later connect at a new engine URL. Used when the shell binds another port. */
+  retarget(url: string) {
+    if (this.url === url) return;
+    this.url = url;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      this.ignoreClose = true;
+      socket.onclose = () => {
+        this.ignoreClose = false;
+      };
+      socket.close();
+    }
+    if (!this.closed && this.listenerCount() > 0) {
+      this.connect();
+    }
+  }
+
+  private listenerCount(): number {
+    let count = 0;
+    this.listeners.forEach((set) => {
+      count += set.size;
+    });
+    return count;
   }
 
   on(channel: string, listener: Listener): () => void {

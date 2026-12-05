@@ -1067,3 +1067,84 @@ async fn http(
         .unwrap_or(0);
     (status, text)
 }
+
+async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    socket.read_to_end(&mut buf).await.unwrap();
+    String::from_utf8_lossy(&buf).to_lowercase()
+}
+
+#[tokio::test]
+async fn packaged_webview_can_read_health_on_ipv4_and_ipv6_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(dir.path()).await;
+    let bound = serve_on(engine, "127.0.0.1:0").await.unwrap();
+    let port = bound.port();
+
+    let v4 = raw_http(
+        bound,
+        &format!(
+            "GET /v1/health HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: tauri://localhost\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(v4.contains("200"), "{v4}");
+    assert!(
+        v4.contains("\"ok\":true") || v4.contains("\"ok\": true"),
+        "{v4}"
+    );
+    assert!(
+        v4.contains("access-control-allow-origin: tauri://localhost"),
+        "{v4}"
+    );
+    assert!(
+        v4.contains("access-control-allow-private-network: true"),
+        "{v4}"
+    );
+
+    let hidden = raw_http(
+        bound,
+        &format!(
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://example.com\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(hidden.contains("200"), "{hidden}");
+    assert!(!hidden.contains("access-control-allow-origin"), "{hidden}");
+
+    let preflight = raw_http(
+        bound,
+        &format!(
+            "OPTIONS /v1/engine/control HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: tauri://localhost\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        preflight.contains("204") || preflight.contains("200"),
+        "{preflight}"
+    );
+    assert!(
+        preflight.contains("access-control-allow-origin: tauri://localhost"),
+        "{preflight}"
+    );
+    assert!(
+        preflight.contains("access-control-allow-headers: content-type"),
+        "{preflight}"
+    );
+
+    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+    let via_localhost = raw_http(
+        v6,
+        &format!(
+            "GET /v1/health HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:3000\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(via_localhost.contains("200"), "{via_localhost}");
+    assert!(
+        via_localhost.contains("access-control-allow-origin: http://localhost:3000"),
+        "{via_localhost}"
+    );
+}

@@ -1,8 +1,9 @@
 //! Start the bundled file dual-deck process when the desktop app launches.
 //!
 //! The process only listens. It is not handed a deck and is not told to play.
-//! If the configured address is already taken, the existing process is left
-//! alone. The SQLite file lives in the app support directory.
+//! A listener is reused only when the packaged webview can read its health
+//! response. Anything else on that port is left alone, and the desk binds
+//! another loopback port. The SQLite file lives in the app support directory.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ pub const DATA_DIR_FAILED: &str = "无法准备本地数据目录，官方播放
 const READY: &str = "本地双盘已就绪。";
 const ALREADY_RUNNING: &str = "本地双盘已在运行，直接使用。";
 const PORT_BUSY: &str = "本机该端口已有服务，没有再启动一份。";
+const PORT_FALLBACK: &str = "本机默认端口已有服务，练习台改用另一个本机端口。";
 
 const ENGINE_FILE_STEM: &str = "aloud-file-engine";
 
@@ -62,6 +64,40 @@ pub fn normalize_bind_addr(raw: Option<&str>) -> String {
 
 pub fn health_url(bind_addr: &str) -> String {
     format!("http://{bind_addr}/v1/health")
+}
+
+/// Page origin for the packaged macOS/Linux shell. The webview fetches
+/// `http://localhost` rather than the numeric address.
+pub const PACKAGED_WEBVIEW_ORIGIN: &str = "tauri://localhost";
+
+/// URL the webview can fetch. `http://127.0.0.1` is mixed content from
+/// `tauri://localhost` and WKWebView drops it before CORS runs.
+pub fn webview_http_url(bind_addr: &str) -> String {
+    let port = bind_addr
+        .rsplit_once(':')
+        .map(|(_, port)| port.trim())
+        .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or("8742");
+    format!("http://localhost:{port}")
+}
+
+/// Prefer `preferred` when it is free or already a webview-readable engine.
+/// A taken port that the page cannot use is left alone.
+pub async fn select_bind_addr(preferred: &str) -> String {
+    match probe(preferred).await {
+        Probe::Occupied => {
+            tracing::warn!("{PORT_FALLBACK}");
+            free_bind_addr().unwrap_or_else(|| preferred.to_string())
+        }
+        Probe::Usable | Probe::Free => preferred.to_string(),
+    }
+}
+
+fn free_bind_addr() -> Option<String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let port = listener.local_addr().ok()?.port();
+    drop(listener);
+    Some(format!("127.0.0.1:{port}"))
 }
 
 /// Prefer an already configured listen-service base, otherwise the conventional one.
@@ -130,7 +166,9 @@ fn staged_file_name() -> String {
 }
 
 enum Probe {
-    Healthy,
+    /// HTTP health is ok and the packaged webview is allowed to read it.
+    Usable,
+    /// Something is bound here, but the page cannot use it as the practice desk.
     Occupied,
     Free,
 }
@@ -144,13 +182,13 @@ pub async fn ensure_running(plan: &LaunchPlan, slot: &Mutex<Option<Child>>) -> R
     }
 
     match probe(&plan.bind_addr).await {
-        Probe::Healthy => {
+        Probe::Usable => {
             tracing::info!("{ALREADY_RUNNING}");
             return Ok(());
         }
         Probe::Occupied => {
             tracing::warn!("{PORT_BUSY}");
-            return Ok(());
+            return Err(PORT_BUSY.to_string());
         }
         Probe::Free => {}
     }
@@ -167,7 +205,7 @@ pub async fn ensure_running(plan: &LaunchPlan, slot: &Mutex<Option<Child>>) -> R
     }
 
     reap(slot);
-    if matches!(probe(&plan.bind_addr).await, Probe::Healthy) {
+    if matches!(probe(&plan.bind_addr).await, Probe::Usable) {
         tracing::info!("{ALREADY_RUNNING}");
         return Ok(());
     }
@@ -231,7 +269,7 @@ fn stderr_for(plan: &LaunchPlan) -> Stdio {
 
 async fn wait_until_healthy(bind_addr: &str, slot: &Mutex<Option<Child>>) -> bool {
     for _ in 0..50 {
-        if matches!(probe(bind_addr).await, Probe::Healthy) {
+        if matches!(probe(bind_addr).await, Probe::Usable) {
             return true;
         }
         let exited = {
@@ -242,7 +280,7 @@ async fn wait_until_healthy(bind_addr: &str, slot: &Mutex<Option<Child>>) -> boo
             )
         };
         if exited {
-            return matches!(probe(bind_addr).await, Probe::Healthy);
+            return matches!(probe(bind_addr).await, Probe::Usable);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -263,11 +301,42 @@ async fn probe(bind_addr: &str) -> Probe {
             }
         }
     };
-    match client.get(health_url(bind_addr)).send().await {
-        Ok(response) if response.status().is_success() => Probe::Healthy,
+    match client
+        .get(health_url(bind_addr))
+        .header("Origin", PACKAGED_WEBVIEW_ORIGIN)
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => {
+            let readable = webview_can_read(response.headers());
+            let ok_body = response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|body| body.get("ok").and_then(|flag| flag.as_bool()))
+                == Some(true);
+            if readable && ok_body {
+                Probe::Usable
+            } else {
+                Probe::Occupied
+            }
+        }
         _ if tcp_open(bind_addr) => Probe::Occupied,
         _ => Probe::Free,
     }
+}
+
+/// The packaged page can read the body only when the engine echoes its origin
+/// and allows the loopback private-network preflight.
+fn webview_can_read(headers: &reqwest::header::HeaderMap) -> bool {
+    let origin = headers
+        .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    let private_network = headers
+        .get("access-control-allow-private-network")
+        .and_then(|value| value.to_str().ok())
+        == Some("true");
+    private_network && matches!(origin, Some(PACKAGED_WEBVIEW_ORIGIN) | Some("*"))
 }
 
 fn tcp_open(bind_addr: &str) -> bool {
@@ -442,6 +511,7 @@ conn.commit()
             READY,
             ALREADY_RUNNING,
             PORT_BUSY,
+            PORT_FALLBACK,
         ] {
             assert!(!text.contains(ENGINE_FILE_STEM), "{text}");
             assert!(
@@ -462,6 +532,11 @@ conn.commit()
         assert_eq!(
             health_url("127.0.0.1:9000"),
             "http://127.0.0.1:9000/v1/health"
+        );
+        assert_eq!(webview_http_url("127.0.0.1:8742"), "http://localhost:8742");
+        assert_eq!(
+            webview_http_url("127.0.0.1:54021"),
+            "http://localhost:54021"
         );
         let custom: SocketAddr = "127.0.0.1:21001".parse().unwrap();
         assert_eq!(core_http_url(custom), "http://127.0.0.1:21001");
@@ -519,10 +594,14 @@ conn.commit()
         let port = listener.local_addr().unwrap().port();
         let dir = TempTree::new();
         let slot = Mutex::new(None);
-        ensure_running(&plan(&dir.path, port, None), &slot)
+        let err = ensure_running(&plan(&dir.path, port, None), &slot)
             .await
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(err, PORT_BUSY);
         assert!(slot.lock().unwrap().is_none());
+        let selected = select_bind_addr(&format!("127.0.0.1:{port}")).await;
+        assert_ne!(selected, format!("127.0.0.1:{port}"));
+        assert!(selected.starts_with("127.0.0.1:"));
         assert!(std::net::TcpStream::connect_timeout(
             &listener.local_addr().unwrap(),
             Duration::from_millis(200)
@@ -558,10 +637,27 @@ conn.commit()
         let client = reqwest::Client::new();
         let health = client
             .get(format!("{base}/v1/health"))
+            .header("Origin", PACKAGED_WEBVIEW_ORIGIN)
             .send()
             .await
             .unwrap();
         assert!(health.status().is_success());
+        let allow_origin = health
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let private_network = health
+            .headers()
+            .get("access-control-allow-private-network")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let body: serde_json::Value = health.json().await.unwrap();
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(allow_origin, PACKAGED_WEBVIEW_ORIGIN);
+        assert_eq!(private_network, "true");
 
         let state = state_data(&base).await;
         assert_eq!(state["fileSounding"], false);
