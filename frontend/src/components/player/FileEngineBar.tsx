@@ -26,7 +26,10 @@ export function FileEngineBar() {
   };
 
   return (
-    <div className="bg-bg-elevated border-t border-border-subtle">
+    <div
+      className="bg-bg-elevated border-t border-border-subtle"
+      data-player-bar="after-hours"
+    >
       <PlayerBarNotice />
       <div className="h-20 flex items-center px-4 gap-4">
       <div className="flex items-center gap-3 flex-1 min-w-0">

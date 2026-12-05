@@ -186,7 +186,7 @@ export function OfficialPlayerBar() {
 
   if (!officialLoggedIn && (enteredViaBypass || !state.currentTrack)) {
     return (
-      <div>
+      <div data-player-bar="official">
         <PlayerBarNotice />
         <IdleOfficialBar />
       </div>
@@ -195,7 +195,10 @@ export function OfficialPlayerBar() {
 
   if (!state.currentTrack) {
     return (
-      <div className="bg-bg-elevated border-t border-border-subtle">
+      <div
+        className="bg-bg-elevated border-t border-border-subtle"
+        data-player-bar="official"
+      >
         <PlayerBarNotice />
         <div className="h-20 flex items-center justify-center">
           <span className="text-text-muted text-sm">选择一首歌开始播放</span>
@@ -207,7 +210,10 @@ export function OfficialPlayerBar() {
   const { currentTrack, isPlaying, position, duration } = state;
 
   return (
-    <div className="bg-bg-elevated border-t border-border-subtle">
+    <div
+      className="bg-bg-elevated border-t border-border-subtle"
+      data-player-bar="official"
+    >
       <PlayerBarNotice />
       <div className="h-20 flex items-center px-4 gap-4">
         <div className="flex items-center gap-3 w-64 flex-shrink-0">

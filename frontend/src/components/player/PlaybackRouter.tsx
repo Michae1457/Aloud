@@ -1,26 +1,18 @@
 'use client';
 
 import { useAppStore } from '@/store/app';
-import { useDecksStore } from '@/store/decks';
 import { OfficialPlayerBar } from './OfficialPlayerBar';
 import { FileEngineBar } from './FileEngineBar';
 
-/** Official and file bars never mount together — one playback layer only. */
+/**
+ * The After Hours teaching bar (「已放到 … 盘」/「保存这次练习」) is part of
+ * that module only. Quiet Room, Time Machine, and Settings get the normal
+ * playback bar back. Official and file bars never mount together.
+ */
 export function PlaybackRouter() {
-  const activeEngine = useAppStore((s) => s.activeEngine);
-  const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
-  const shellPhase = useAppStore((s) => s.shellPhase);
   const currentView = useAppStore((s) => s.currentView);
-  const deckA = useDecksStore((s) => s.deckA.track);
-  const deckB = useDecksStore((s) => s.deckB.track);
-  const fileSession = Boolean(deckA || deckB);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const afterHoursBar = currentView === 'after-hours' && !settingsOpen;
 
-  // Unlogged listening surfaces show the idle official shell unless a file
-  // session is already on a deck. After Hours keeps the file bar. No hand-off.
-  if (shellPhase === 'main' && !officialLoggedIn) {
-    if (currentView === 'after-hours' || fileSession) return <FileEngineBar />;
-    return <OfficialPlayerBar />;
-  }
-
-  return activeEngine === 'official' ? <OfficialPlayerBar /> : <FileEngineBar />;
+  return afterHoursBar ? <FileEngineBar /> : <OfficialPlayerBar />;
 }

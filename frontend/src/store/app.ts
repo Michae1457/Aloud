@@ -147,18 +147,34 @@ export const useAppStore = create<AppState>((set) => ({
 
   setStartupFlowActive: (startupFlowActive) => set({ startupFlowActive }),
 
-  openSettings: () => set({ settingsOpen: true }),
+  // Settings, Parallel Lives, and teach-structure are one overlay slot.
+  openSettings: () =>
+    set({
+      settingsOpen: true,
+      overlayView: null,
+      parallelLivesTrackId: null,
+      teachTrack: null,
+    }),
   closeSettings: () => set({ settingsOpen: false }),
   setPlayerNotice: (playerNotice, playerNoticeAction = null) =>
     set({ playerNotice, playerNoticeAction: playerNotice ? playerNoticeAction : null }),
   
   setCurrentView: (currentView) => set({ currentView, overlayView: null }),
   
-  setOverlayView: (overlayView) => set({ overlayView }),
+  setOverlayView: (overlayView) =>
+    set((state) => ({
+      overlayView,
+      settingsOpen: overlayView ? false : state.settingsOpen,
+      parallelLivesTrackId:
+        overlayView === 'parallel-lives' ? state.parallelLivesTrackId : null,
+      teachTrack: overlayView === 'teach-structure' ? state.teachTrack : null,
+    })),
   
-  openParallelLives: (trackId) => set({ 
-    overlayView: 'parallel-lives', 
-    parallelLivesTrackId: trackId 
+  openParallelLives: (trackId) => set({
+    settingsOpen: false,
+    overlayView: 'parallel-lives',
+    parallelLivesTrackId: trackId,
+    teachTrack: null,
   }),
   
   closeParallelLives: () => set({ 
@@ -171,9 +187,11 @@ export const useAppStore = create<AppState>((set) => ({
   setEngineSwitching: (engineSwitching, engineSwitchHint = null) => 
     set({ engineSwitching, engineSwitchHint }),
   
-  openTeachStructure: (teachTrack) => set({ 
-    overlayView: 'teach-structure', 
-    teachTrack 
+  openTeachStructure: (teachTrack) => set({
+    settingsOpen: false,
+    overlayView: 'teach-structure',
+    teachTrack,
+    parallelLivesTrackId: null,
   }),
   
   closeTeachStructure: () => set({ 

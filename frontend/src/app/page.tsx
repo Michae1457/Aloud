@@ -20,15 +20,17 @@ function Shell() {
   const theme = useAppStore((s) => s.theme);
   const currentView = useAppStore((s) => s.currentView);
   const overlayView = useAppStore((s) => s.overlayView);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const officialLoggedIn = useAppStore((s) => s.officialLoggedIn);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  const parallelOpen = overlayView === 'parallel-lives';
+  const parallelOpen = overlayView === 'parallel-lives' && !settingsOpen;
   const parallelAsSidebar = parallelOpen && currentView !== 'after-hours';
   const parallelAsFloat = parallelOpen && currentView === 'after-hours';
+  const teachOpen = overlayView === 'teach-structure' && !settingsOpen;
   const unloggedListen = !officialLoggedIn && currentView !== 'after-hours';
 
   return (
@@ -52,7 +54,7 @@ function Shell() {
             {currentView === 'time-machine' && <TimeMachineView />}
             {currentView === 'after-hours' && <AfterHoursView />}
 
-            {overlayView === 'teach-structure' && <TeachStructureOverlay />}
+            {teachOpen && <TeachStructureOverlay />}
           </div>
 
           {parallelAsSidebar && <ParallelLivesPanel />}

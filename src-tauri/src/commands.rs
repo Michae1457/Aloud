@@ -8,13 +8,42 @@
 //! commands are a thin IPC bridge so the webview can discover the core URL and
 //! optionally invoke the same contracts without inventing unofficial APIs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{command, AppHandle, State};
+use tauri::{command, AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tracing::{debug, info};
 
 use crate::AppState;
+
+/// One native panel at a time. A second click while the sheet is up must not
+/// start another dialog behind it.
+static PICK_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct PickGuard;
+
+impl PickGuard {
+    fn try_begin() -> Option<Self> {
+        if PICK_BUSY.swap(true, Ordering::SeqCst) {
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for PickGuard {
+    fn drop(&mut self) {
+        PICK_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+fn shell_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("main")
+        .or_else(|| app.webview_windows().into_values().next())
+}
 
 /// Start the aloud-core service.
 #[command]
@@ -149,19 +178,38 @@ pub async fn official_player(
 
 /// Open native file picker for audio files.
 /// Returns opaque path tokens (not actual paths) that the core service can resolve.
+///
+/// The panel is a sheet on the shell window. In the packaged app, leaving the
+/// parent unset lets AppKit attach that sheet to whichever `NSWindow` it finds
+/// first — often not the visible webview — so the dialog never appears while
+/// the click still returns. Name the window, and don't block the main thread
+/// with `blocking_pick_*` (that freezes the event loop the sheet needs).
 #[command]
 pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
-    let result = app
-        .dialog()
+    let Some(_guard) = PickGuard::try_begin() else {
+        return Ok(vec![]);
+    };
+    let window =
+        shell_window(&app).ok_or_else(|| "主窗口还没准备好，稍后再选文件。".to_string())?;
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
         .file()
         .add_filter(
             "Audio Files",
             &["mp3", "flac", "wav", "m4a", "ogg", "opus", "aac"],
         )
         .set_title("Select Audio Files")
-        .blocking_pick_files();
+        .set_parent(&window)
+        .pick_files(move |paths| {
+            let _ = tx.send(paths);
+        });
 
-    match result {
+    let paths = rx.await.map_err(|_| "文件选择没有完成。".to_string())?;
+    match paths {
         Some(paths) => {
             let tokens: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
             debug!("Picked {} files", tokens.len());
@@ -175,17 +223,29 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
 /// Returns an opaque path token that the core service can resolve.
 #[command]
 pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
-    let result = app
-        .dialog()
+    let Some(_guard) = PickGuard::try_begin() else {
+        return Ok(None);
+    };
+    let window =
+        shell_window(&app).ok_or_else(|| "主窗口还没准备好，稍后再选文件。".to_string())?;
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
         .file()
         .set_title("Select Music Folder")
-        .blocking_pick_folder();
+        .set_parent(&window)
+        .pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
 
-    match result {
+    let path = rx.await.map_err(|_| "文件选择没有完成。".to_string())?;
+    match path {
         Some(path) => {
-            let token = path.to_string();
             debug!("Picked folder");
-            Ok(Some(token))
+            Ok(Some(path.to_string()))
         }
         None => Ok(None),
     }
@@ -232,4 +292,21 @@ async fn core_post(state: &State<'_, AppState>, path: &str, body: Value) -> Resu
 pub struct CoreInfo {
     pub url: String,
     pub api_base: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PickGuard;
+
+    #[test]
+    fn pick_guard_rejects_a_second_dialog() {
+        let first = PickGuard::try_begin().expect("first dialog");
+        assert!(
+            PickGuard::try_begin().is_none(),
+            "a second panel must not open"
+        );
+        drop(first);
+        let second = PickGuard::try_begin().expect("dialog after the first closed");
+        drop(second);
+    }
 }

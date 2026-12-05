@@ -84,6 +84,7 @@ export function assetToTrack(asset: AssetDto): Track {
     hasFile: asset.fileExists,
     fileConfirmed: asset.fileExists,
     filePath: asset.id,
+    filename: asset.filename,
   };
 }
 

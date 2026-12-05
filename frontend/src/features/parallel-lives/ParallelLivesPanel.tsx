@@ -221,11 +221,18 @@ export function ParallelLivesPanel() {
     );
 
     if (floating) {
-      return <div className="pl-float pl-float-login">{unlogged}</div>;
+      return (
+        <div className="pl-float pl-float-login" data-overlay="parallel-lives">
+          {unlogged}
+        </div>
+      );
     }
 
     return (
-      <div className="pl-panel-unlogged flex h-full w-[380px] flex-shrink-0 flex-col">
+      <div
+        className="pl-panel-unlogged flex h-full w-[380px] flex-shrink-0 flex-col"
+        data-overlay="parallel-lives"
+      >
         {unlogged}
       </div>
     );
@@ -363,11 +370,18 @@ export function ParallelLivesPanel() {
   );
 
   if (floating) {
-    return <div className="pl-float">{body}</div>;
+    return (
+      <div className="pl-float" data-overlay="parallel-lives">
+        {body}
+      </div>
+    );
   }
 
   return (
-    <div className="w-[380px] h-full bg-bg-elevated border-l border-border-subtle flex flex-col flex-shrink-0">
+    <div
+      className="w-[380px] h-full bg-bg-elevated border-l border-border-subtle flex flex-col flex-shrink-0"
+      data-overlay="parallel-lives"
+    >
       {body}
     </div>
   );

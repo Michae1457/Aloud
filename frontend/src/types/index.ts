@@ -15,6 +15,8 @@ export interface Track {
   hasFile: boolean;
   fileConfirmed: boolean;
   filePath?: string;
+  /** On-disk name for a library asset. Used to match a picker token to a deck. */
+  filename?: string;
   /**
    * Advisory catalog list signal. `false` may still be shown; do not hard-block
    * official play/queue — final entitlement is `ncm-cli play`.
