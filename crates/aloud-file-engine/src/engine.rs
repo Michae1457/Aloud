@@ -606,12 +606,31 @@ struct Prepared {
 pub struct FileEngine {
     store: Store,
     live: Arc<Mutex<Live>>,
+    /// Send handle for the output. The cpal `Stream` stays on `aloud-file-output`.
     output: StdMutex<OutputSlot>,
     /// Serializes device open/close so two callers cannot start two streams.
     align_mu: Mutex<()>,
     events: broadcast::Sender<String>,
     opts: EngineOptions,
     db_path: PathBuf,
+}
+
+/// `Router::with_state` requires `Clone + Send + Sync + 'static`. This fails
+/// the macOS release build if a `cpal::Stream` is stored on the engine again.
+#[allow(dead_code)]
+fn assert_file_engine_send_sync() {
+    fn assert<T: Clone + Send + Sync + 'static>() {}
+    assert::<Arc<FileEngine>>();
+}
+
+#[cfg(test)]
+mod send_sync_tests {
+    use super::*;
+
+    #[test]
+    fn file_engine_is_send_and_sync() {
+        assert_file_engine_send_sync();
+    }
 }
 
 impl FileEngine {
