@@ -3,7 +3,11 @@ import {
   type AloudApiClient,
 } from './client';
 import { createMockApiClient } from '@/mock/client';
-import { resolveApiBases, type ApiBases } from './config';
+import {
+  loopbackHostnameForWebview,
+  resolveApiBases,
+  type ApiBases,
+} from './config';
 import { isTauriShell, resolveCoreUrl } from './tauri';
 
 /**
@@ -30,11 +34,15 @@ export async function initApiClient(bases?: ApiBases): Promise<AloudApiClient> {
     if (isTauriShell()) {
       const core = await resolveCoreUrl();
       if (core) {
-        resolved.core = core.replace(/\/$/, '');
+        // Shell reports the numeric bind. The page must use localhost or the
+        // webview drops auth (and every other /v1 call) before a response.
+        resolved.core = loopbackHostnameForWebview(core);
         try {
           const url = new URL(resolved.core);
           url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
           url.pathname = '/ws';
+          url.search = '';
+          url.hash = '';
           resolved.coreWs = url.toString();
         } catch {
           // keep existing coreWs
@@ -99,6 +107,11 @@ export {
   OFFICIAL_PLAYBACK_NOT_READY,
   OFFICIAL_PLAYBACK_NOT_READY_NEXT_STEP,
   QUOTA_EXCEEDED_NOTICE,
+  AUTH_CREDENTIALS_MISSING_NOTICE,
+  AUTH_LOGIN_UNAVAILABLE,
+  AUTH_QR_LOAD_FAILED,
+  AUTH_STATUS_UNAVAILABLE,
+  officialAuthErrorMessage,
   officialShellFeedback,
   officialShellNotice,
   PRACTICE_DESK_NOT_READY_NEXT_STEP,
