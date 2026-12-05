@@ -14,7 +14,12 @@ import type {
   Track,
 } from '@/types';
 import type { ApiBases } from './config';
-import { STATIC_TEACH_SECTIONS, resolveApiBases } from './config';
+import {
+  STATIC_TEACH_SECTIONS,
+  loopbackHostnameForWebview,
+  resolveApiBases,
+  websocketUrl,
+} from './config';
 import {
   ApiRequestError,
   LAYER_CONFLICT,
@@ -46,6 +51,7 @@ import {
   invokePlaybackLayer,
   invokePickFiles,
   isTauriShell,
+  resolveFileEngineUrl,
 } from './tauri';
 import {
   assetToTrack,
@@ -320,7 +326,7 @@ export async function createApiClient(
   const resolved = bases ?? (await resolveApiBases());
   const core = resolved.core;
   const listen = resolved.listen;
-  const engine = resolved.fileEngine;
+  let engine = resolved.fileEngine;
 
   // Wesley confirmed: two different sockets — do not collapse.
   // Hayden official-shell events → core root WS /ws
@@ -336,6 +342,34 @@ export async function createApiClient(
   const engineWs = new MultiplexWs(resolved.fileEngineWs, {
     role: 'file-engine',
   });
+
+  let engineAligned = false;
+  let alignTask: Promise<void> | null = null;
+
+  async function alignFileEngineAddress(): Promise<void> {
+    if (!isTauriShell() || engineAligned) return;
+    if (alignTask) {
+      await alignTask;
+      return;
+    }
+    alignTask = (async () => {
+      const next = await resolveFileEngineUrl();
+      const normalized = (next ?? loopbackHostnameForWebview(engine)).replace(
+        /\/$/,
+        ''
+      );
+      if (normalized && normalized !== engine) {
+        engine = normalized;
+        engineWs.retarget(websocketUrl(engine, '/v1/ws'));
+      }
+      if (next) engineAligned = true;
+    })();
+    try {
+      await alignTask;
+    } finally {
+      alignTask = null;
+    }
+  }
 
   let lastPlayerState: OfficialPlayerStateDto | null = null;
   let lastEngineState: FileEngineStateDto | null = null;
@@ -533,6 +567,7 @@ export async function createApiClient(
   }
 
   async function refreshEngineState(): Promise<FileEngineStateDto | null> {
+    await alignFileEngineAddress();
     try {
       const state = await moduleGet<FileEngineStateDto>(
         engine,
@@ -1798,11 +1833,19 @@ export async function createApiClient(
       }
     },
     async fileEngineReachable() {
-      try {
-        await requestJson(engine, '/v1/health');
-        return true;
-      } catch {
-        return false;
+      // The shell publishes the port, then the process binds. Keep checking
+      // through that window; 重试 runs this again.
+      await alignFileEngineAddress();
+      // Packaged cold start binds after the page can ask. Dev fails immediately.
+      const deadline = Date.now() + (isTauriShell() ? 5000 : 0);
+      while (true) {
+        try {
+          await requestJson(engine, '/v1/health');
+          return true;
+        } catch {
+          if (Date.now() >= deadline) return false;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
       }
     },
   };

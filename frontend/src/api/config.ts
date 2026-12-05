@@ -1,3 +1,5 @@
+import { resolveFileEngineUrl } from './tauri';
+
 /**
  * Local module base URLs. Defaults match the backends on main:
  * - aloud-core:        127.0.0.1:19876
@@ -20,6 +22,26 @@ export type ApiBases = {
 const DEFAULT_CORE = 'http://127.0.0.1:19876';
 const DEFAULT_LISTEN = 'http://127.0.0.1:8787';
 const DEFAULT_FILE_ENGINE = 'http://127.0.0.1:8742';
+
+export function websocketUrl(httpBase: string, path: string): string {
+  return wsFromHttp(httpBase, path);
+}
+
+/**
+ * Packaged WKWebView (origin `tauri://localhost`) drops `http://127.0.0.1`
+ * as mixed content. `localhost` is the hostname it still allows.
+ */
+export function loopbackHostnameForWebview(httpBase: string): string {
+  try {
+    const url = new URL(httpBase);
+    if (url.hostname === '127.0.0.1' || url.hostname === '::1') {
+      url.hostname = 'localhost';
+    }
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return httpBase.replace(/\/$/, '');
+  }
+}
 
 function wsFromHttp(httpBase: string, path: string): string {
   try {
@@ -72,16 +94,21 @@ export async function resolveApiBases(): Promise<ApiBases> {
   const listen = (
     process.env.NEXT_PUBLIC_LISTEN_URL || DEFAULT_LISTEN
   ).replace(/\/$/, '');
-  const fileEngine = (
+  let fileEngine = (
     process.env.NEXT_PUBLIC_FILE_ENGINE_URL || DEFAULT_FILE_ENGINE
   ).replace(/\/$/, '');
+  if (hasTauri()) {
+    fileEngine = loopbackHostnameForWebview(fileEngine);
+    const fromShell = await resolveFileEngineUrl();
+    if (fromShell) fileEngine = fromShell.replace(/\/$/, '');
+  }
 
   const coreHttpForWs =
     process.env.NEXT_PUBLIC_CORE_URL?.replace(/\/$/, '') ||
     (core.startsWith('http') ? core : DEFAULT_CORE);
-  const engineHttpForWs =
-    process.env.NEXT_PUBLIC_FILE_ENGINE_URL?.replace(/\/$/, '') ||
-    (fileEngine.startsWith('http') ? fileEngine : DEFAULT_FILE_ENGINE);
+  const engineHttpForWs = fileEngine.startsWith('http')
+    ? fileEngine
+    : DEFAULT_FILE_ENGINE;
 
   return {
     core,
@@ -91,10 +118,10 @@ export async function resolveApiBases(): Promise<ApiBases> {
     // Hayden aloud-core official-shell events → root WS /ws
     // Wesley aloud-file-engine state/waveforms → /v1/ws
     // (+ HTTP GET /v1/engine/state for file-engine snapshots)
-    coreWs: process.env.NEXT_PUBLIC_CORE_WS_URL || wsFromHttp(coreHttpForWs, '/ws'),
+    coreWs: process.env.NEXT_PUBLIC_CORE_WS_URL || websocketUrl(coreHttpForWs, '/ws'),
     fileEngineWs:
       process.env.NEXT_PUBLIC_FILE_ENGINE_WS_URL ||
-      wsFromHttp(engineHttpForWs, '/v1/ws'),
+      websocketUrl(engineHttpForWs, '/v1/ws'),
   };
 }
 

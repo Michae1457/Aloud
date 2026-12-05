@@ -6,13 +6,15 @@ use crate::engine::{
 use crate::error::{err_tuple, ok_json, EngineError};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 pub fn router(engine: Arc<FileEngine>) -> Router {
@@ -42,6 +44,7 @@ pub fn router(engine: Arc<FileEngine>) -> Router {
         .route("/v1/engine/analysis/:file_id", get(analysis))
         .route("/v1/engine/stems/:file_id", post(stems))
         .with_state(engine)
+        .layer(middleware::from_fn(allow_packaged_webview))
 }
 
 pub async fn serve_on(engine: Arc<FileEngine>, addr: &str) -> std::io::Result<SocketAddr> {
@@ -56,10 +59,93 @@ pub async fn serve_on(engine: Arc<FileEngine>, addr: &str) -> std::io::Result<So
         }
     });
     let app = router(engine);
+    // Packaged WKWebView must call `http://localhost`, which is often ::1.
+    // Keep the IPv4 socket the shell and core already probe.
+    if let Some(twin) = loopback_twin(local) {
+        match tokio::net::TcpListener::bind(twin).await {
+            Ok(twin_listener) => {
+                let twin_app = app.clone();
+                tokio::spawn(async move {
+                    let _ = axum::serve(twin_listener, twin_app).await;
+                });
+            }
+            Err(err) => {
+                tracing::warn!("localhost twin did not bind on {twin}: {err}");
+            }
+        }
+    }
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
     Ok(local)
+}
+
+/// `tauri://localhost` is a different origin from the loopback engine, and a
+/// secure one. The packaged webview can open `http://localhost` but cannot
+/// read the response unless these headers are present. `127.0.0.1` is mixed
+/// content there, so the shell points the page at `localhost` instead.
+fn loopback_twin(local: SocketAddr) -> Option<SocketAddr> {
+    let twin_ip = match local.ip() {
+        IpAddr::V4(ip) if ip.is_loopback() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_loopback() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        _ => return None,
+    };
+    Some(SocketAddr::new(twin_ip, local.port()))
+}
+
+fn origin_allowed(origin: &str) -> bool {
+    matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) || local_dev_origin(origin)
+}
+
+fn local_dev_origin(origin: &str) -> bool {
+    let Some(port) = origin
+        .strip_prefix("http://localhost:")
+        .or_else(|| origin.strip_prefix("http://127.0.0.1:"))
+    else {
+        return false;
+    };
+    let port = port.split(['/', '?', '#']).next().unwrap_or(port);
+    !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn apply_webview_cors(headers: &mut HeaderMap, origin: &HeaderValue, allow_headers: HeaderValue) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, allow_headers);
+    headers.insert(
+        HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("origin"));
+}
+
+async fn allow_packaged_webview(req: Request<axum::body::Body>, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .cloned()
+        .filter(|value| value.to_str().is_ok_and(origin_allowed));
+    let allow_headers = req
+        .headers()
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("accept, content-type"));
+    let response = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let mut response = response;
+    if let Some(origin) = origin {
+        apply_webview_cors(response.headers_mut(), &origin, allow_headers);
+    }
+    response
 }
 
 async fn health() -> (StatusCode, Json<Value>) {
@@ -361,4 +447,21 @@ fn state_result(
 #[allow(dead_code)]
 pub async fn register_asset(engine: &FileEngine, asset: AssetRecord) -> Result<(), EngineError> {
     engine.register_asset(asset).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packaged_and_dev_origins_can_read_the_engine() {
+        assert!(origin_allowed("tauri://localhost"));
+        assert!(origin_allowed("http://tauri.localhost"));
+        assert!(origin_allowed("https://tauri.localhost"));
+        assert!(origin_allowed("http://localhost:3000"));
+        assert!(origin_allowed("http://127.0.0.1:3000"));
+        assert!(!origin_allowed("https://example.com"));
+        assert!(!origin_allowed("http://localhost"));
+        assert!(!origin_allowed("null"));
+    }
 }

@@ -16,6 +16,7 @@ mod file_engine;
 
 use std::sync::Mutex;
 use tauri::Manager;
+use tokio::sync::Notify;
 use tokio::sync::RwLock;
 use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -27,6 +28,9 @@ pub struct AppState {
     core_addr: RwLock<Option<std::net::SocketAddr>>,
     /// Child we spawned. Empty when an existing listener was reused.
     file_engine: Mutex<Option<std::process::Child>>,
+    /// `http://localhost:port` the packaged webview should call.
+    file_engine_url: Mutex<Option<String>>,
+    file_engine_ready: Notify,
 }
 
 #[tokio::main]
@@ -45,6 +49,8 @@ async fn main() {
         core_handle: RwLock::new(None),
         core_addr: RwLock::new(None),
         file_engine: Mutex::new(None),
+        file_engine_url: Mutex::new(None),
+        file_engine_ready: Notify::new(),
     };
 
     let app = tauri::Builder::default()
@@ -56,6 +62,7 @@ async fn main() {
             commands::start_core,
             commands::stop_core,
             commands::get_core_url,
+            commands::get_file_engine_url,
             commands::playback_layer,
             commands::handoff_to_file,
             commands::handoff_to_official,
@@ -66,11 +73,18 @@ async fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = start_core_service(&handle).await {
+                let preferred = file_engine::normalize_bind_addr(
+                    std::env::var("ALOUD_FILE_ENGINE_ADDR").ok().as_deref(),
+                );
+                // Choose the desk port before core starts so core probes the
+                // same process the webview will call.
+                let bind = file_engine::select_bind_addr(&preferred).await;
+                publish_file_engine_url(&handle, &bind);
+                if let Err(e) = start_core_service(&handle, &bind).await {
                     error!("Failed to start core service: {}", e);
                 }
                 // Failure here must not take down core or the official path.
-                if let Err(err) = start_file_engine(&handle).await {
+                if let Err(err) = start_file_engine(&handle, &bind).await {
                     error!("{err}");
                 }
             });
@@ -91,11 +105,27 @@ async fn main() {
     });
 }
 
-async fn start_core_service(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+fn publish_file_engine_url(app: &tauri::AppHandle, bind_addr: &str) {
+    let url = file_engine::webview_http_url(bind_addr);
+    let state = app.state::<AppState>();
+    {
+        let mut guard = state
+            .file_engine_url
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = Some(url);
+    }
+    state.file_engine_ready.notify_waiters();
+}
+
+async fn start_core_service(
+    app: &tauri::AppHandle,
+    file_engine_addr: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let state = app.state::<AppState>();
 
-    let config = Config::from_env();
-    let bind_addr = config.bind_addr;
+    let mut config = Config::from_env();
+    config.file_engine_addr = file_engine_addr.to_string();
 
     let server = Server::new(config).await?;
     let actual_addr = server.bind_addr();
@@ -114,7 +144,7 @@ async fn start_core_service(app: &tauri::AppHandle) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-async fn start_file_engine(app: &tauri::AppHandle) -> Result<(), String> {
+async fn start_file_engine(app: &tauri::AppHandle, bind_addr: &str) -> Result<(), String> {
     let support = app
         .path()
         .app_data_dir()
@@ -140,9 +170,7 @@ async fn start_file_engine(app: &tauri::AppHandle) -> Result<(), String> {
         binary,
         db_path: file_engine::engine_db_path(&support),
         work_dir: support,
-        bind_addr: file_engine::normalize_bind_addr(
-            std::env::var("ALOUD_FILE_ENGINE_ADDR").ok().as_deref(),
-        ),
+        bind_addr: bind_addr.to_string(),
         core_url,
         nolan_base: file_engine::choose_nolan_base([
             std::env::var("ALOUD_NOLAN_BASE").ok(),
