@@ -10,13 +10,15 @@
 use crate::auth::AuthService;
 use crate::credentials::CredentialStore;
 use crate::mpv::{
-    list_ncm_mpv_pids, mpv_available, pid_alive, resolve_owned_mpv_pid, stop_owned_ncm_mpv,
+    list_ncm_mpv_pids, mpv_available, ncm_mpv_ipc_healthy, pid_alive,
+    resolve_owned_mpv_pid_with_retry, teardown_ncm_mpv_session,
 };
 use crate::ncm_cli::{CliPlayerState, NcmCli};
 use aloud_types::{
     OfficialPlayerState, OfficialTrack, PlayState, PlaybackError, QueueItem, QueueState, TrackId,
 };
 use chrono::Utc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock, broadcast};
@@ -83,6 +85,7 @@ impl OfficialPlayer {
     /// Get current player state (refreshes from ncm-cli when a session is active).
     pub async fn get_state(&self) -> OfficialPlayerState {
         if self.session_active.load(Ordering::SeqCst) {
+            self.ensure_owned_mpv_pid().await;
             if let Ok(cli) = self.require_cli().await {
                 if let Ok(cli_state) = cli.player_state().await {
                     self.apply_cli_state(&cli_state).await;
@@ -90,7 +93,11 @@ impl OfficialPlayer {
             }
         }
         let mut state = self.state.read().await.clone();
-        state.mpv_healthy = self.owned_mpv_healthy().await;
+        state.mpv_healthy = if self.session_active.load(Ordering::SeqCst) {
+            self.session_mpv_healthy().await
+        } else {
+            false
+        };
         state.service_connected = self.credentials.has_app_credentials()
             && self.cli.read().await.is_some();
         state
@@ -133,9 +140,17 @@ impl OfficialPlayer {
             return Err(e);
         }
 
-        // Brief settle so ncm-cli's PlayerDaemon can spawn mpv.
-        tokio::time::sleep(tokio::time::Duration::from_millis(400)).await;
-        let owned = resolve_owned_mpv_pid(&before);
+        // Retry while ncm-cli's PlayerDaemon spawns mpv (cold start can exceed 400ms).
+        let owned = tokio::task::spawn_blocking(move || {
+            resolve_owned_mpv_pid_with_retry(
+                &before,
+                8,
+                std::time::Duration::from_millis(250),
+            )
+        })
+        .await
+        .ok()
+        .flatten();
         *self.owned_mpv_pid.lock().await = owned;
         self.session_active.store(true, Ordering::SeqCst);
 
@@ -143,13 +158,15 @@ impl OfficialPlayer {
             .track_from_queue_or_ids(encrypted_id, original_id)
             .await;
 
+        let mpv_healthy = self.session_mpv_healthy().await;
         {
             let mut state = self.state.write().await;
             state.state = PlayState::Playing;
             state.current_track = Some(track.clone());
             state.position_ms = 0;
             state.duration_ms = track.duration_ms;
-            state.mpv_healthy = owned.is_some_and(pid_alive) || mpv_available();
+            // Do not treat "mpv on PATH" as a live player process.
+            state.mpv_healthy = mpv_healthy;
             state.service_connected = true;
             state.timestamp = Utc::now();
             let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
@@ -182,26 +199,26 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Stop playback and clean up the owned ncm-cli mpv if `stop` leaves it behind.
+    /// Stop playback and tear down session processes left behind by `ncm-cli stop`.
+    ///
+    /// `ncm-cli stop` often only pauses. Cleanup is socket-scoped (IPC quit +
+    /// PIDs still bound to ncm-cli's mpv.sock) — never global `pkill`.
     pub async fn stop(&self) -> Result<(), PlaybackError> {
         if let Ok(cli) = self.require_cli().await {
             if let Err(e) = cli.stop().await {
                 warn!(
                     target: "aloud_official::player",
-                    "ncm-cli stop returned error (continuing owned-mpv cleanup): {e}"
+                    "ncm-cli stop returned error (continuing socket-scoped cleanup): {e}"
                 );
             }
         }
 
-        // Known issue: ncm-cli stop may leave mpv running — stop only our PID.
         let owned = self.owned_mpv_pid.lock().await.take();
-        if let Some(pid) = owned {
-            tokio::task::spawn_blocking(move || {
-                let _ = stop_owned_ncm_mpv(pid);
-            })
-            .await
-            .ok();
-        }
+        tokio::task::spawn_blocking(move || {
+            teardown_ncm_mpv_session(owned);
+        })
+        .await
+        .ok();
 
         self.session_active.store(false, Ordering::SeqCst);
 
@@ -420,11 +437,14 @@ impl OfficialPlayer {
         Ok(())
     }
 
-    /// Health: ncm-cli present and (if session) owned mpv still alive.
+    /// Health: ncm-cli present; during a session, live mpv (IPC/socket), else PATH.
     pub async fn health_check(&self) -> Result<bool, PlaybackError> {
         let cli_ok = self.cli.read().await.is_some();
+        if self.session_active.load(Ordering::SeqCst) {
+            self.ensure_owned_mpv_pid().await;
+        }
         let mpv_ok = if self.session_active.load(Ordering::SeqCst) {
-            self.owned_mpv_healthy().await
+            self.session_mpv_healthy().await
         } else {
             mpv_available()
         };
@@ -433,7 +453,9 @@ impl OfficialPlayer {
         state.mpv_healthy = mpv_ok;
         state.service_connected = self.credentials.has_app_credentials() && cli_ok;
 
-        Ok(cli_ok && mpv_available())
+        // Outside a session, readiness is "mpv binary present".
+        // During a session, report the live player process — not merely PATH.
+        Ok(cli_ok && mpv_ok)
     }
 
     /// Start path no longer launches a competing mpv.
@@ -554,11 +576,7 @@ impl OfficialPlayer {
             }
         };
 
-        let mpv_healthy = self
-            .owned_mpv_pid
-            .lock()
-            .await
-            .is_some_and(|p| pid_alive(p));
+        let mpv_healthy = self.session_mpv_healthy().await;
 
         let mut state = self.state.write().await;
         state.state = play_state;
@@ -591,10 +609,50 @@ impl OfficialPlayer {
         let _ = self.event_tx.send(PlayerEvent::StateChanged(state.clone()));
     }
 
-    async fn owned_mpv_healthy(&self) -> bool {
-        match *self.owned_mpv_pid.lock().await {
-            Some(pid) => pid_alive(pid) && list_ncm_mpv_pids().contains(&pid),
-            None => false,
+    /// Live mpv health for an official session.
+    ///
+    /// Owned-PID matching alone is too strict: macOS `ps` can truncate argv so
+    /// the socket never appears, and cold starts can miss the first snapshot.
+    /// IPC responsiveness / socket-bound PIDs are the ground truth.
+    async fn session_mpv_healthy(&self) -> bool {
+        if let Some(pid) = *self.owned_mpv_pid.lock().await {
+            if pid_alive(pid) && list_ncm_mpv_pids().contains(&pid) {
+                return true;
+            }
+        }
+        if ncm_mpv_ipc_healthy() {
+            return true;
+        }
+        !list_ncm_mpv_pids().is_empty()
+    }
+
+    /// If play raced ahead of mpv spawn, adopt a socket-bound PID later.
+    async fn ensure_owned_mpv_pid(&self) {
+        {
+            let mut guard = self.owned_mpv_pid.lock().await;
+            if let Some(pid) = *guard {
+                if pid_alive(pid) {
+                    return;
+                }
+                *guard = None;
+            }
+        }
+        let before = HashSet::new();
+        let owned = tokio::task::spawn_blocking(move || {
+            resolve_owned_mpv_pid_with_retry(
+                &before,
+                1,
+                std::time::Duration::from_millis(0),
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(pid) = owned {
+            let mut guard = self.owned_mpv_pid.lock().await;
+            if guard.is_none() {
+                *guard = Some(pid);
+            }
         }
     }
 
@@ -713,5 +771,28 @@ mod tests {
 
         let id = player.resolve_original_id(&enc, None).await.unwrap();
         assert_eq!(id, 1847219367);
+    }
+
+    #[tokio::test]
+    async fn stop_clears_session_even_without_owned_pid() {
+        let player = create_test_player();
+        // Simulate an official session whose mpv PID was never resolved.
+        player.session_active.store(true, Ordering::SeqCst);
+        *player.owned_mpv_pid.lock().await = None;
+
+        player.stop().await.expect("stop");
+
+        assert!(!player.session_active.load(Ordering::SeqCst));
+        let state = player.get_state().await;
+        assert_eq!(state.state, PlayState::Stopped);
+        assert!(!state.mpv_healthy);
+        assert!(player.owned_mpv_pid.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn get_state_mpv_healthy_false_when_session_inactive() {
+        let player = create_test_player();
+        let state = player.get_state().await;
+        assert!(!state.mpv_healthy);
     }
 }

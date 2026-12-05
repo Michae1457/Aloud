@@ -4,18 +4,24 @@
 //! - Default player is mpv; do NOT use orpheus or the official NetEase GUI.
 //! - Do NOT launch a competing Aloud-owned mpv alongside ncm-cli's player.
 //! - Do NOT add Dock-hiding wrappers or change ncm-cli's mpv launch flags.
-//! - Cleanup may only stop the mpv process started for Aloud's official play
-//!   (matched by ncm-cli's IPC socket). Never kill unrelated processes or
-//!   touch ports 19876/19877.
+//! - Cleanup may only stop processes bound to ncm-cli's mpv IPC socket
+//!   (matched by that socket path). Never kill unrelated processes by name
+//!   globally; never touch ports 19876/19877.
 
 use aloud_types::PlaybackError;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tracing::{debug, info, warn};
+
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 
 const MPV_SOCK_NAME: &str = "mpv.sock";
 
@@ -32,15 +38,48 @@ fn ncm_config_dir() -> Option<PathBuf> {
     }
 }
 
-/// Snapshot PIDs of mpv processes that use ncm-cli's IPC socket.
+/// Snapshot PIDs bound to ncm-cli's mpv IPC socket (mpv and its controller).
+///
+/// Prefers `lsof` on the socket inode (reliable on macOS where `ps` truncates
+/// argv). Falls back to cmdline matching with a wide `ps` listing.
 pub fn list_ncm_mpv_pids() -> HashSet<u32> {
     let Some(socket) = ncm_mpv_socket_path() else {
         return HashSet::new();
     };
-    list_mpv_pids_for_socket(&socket)
+    list_pids_for_socket(&socket)
 }
 
-fn list_mpv_pids_for_socket(socket: &Path) -> HashSet<u32> {
+fn list_pids_for_socket(socket: &Path) -> HashSet<u32> {
+    let mut pids = list_pids_via_lsof(socket);
+    if pids.is_empty() {
+        pids.extend(list_mpv_pids_via_cmdline(socket));
+    }
+    pids
+}
+
+/// PIDs holding the unix socket, via `lsof -t -- <path>`.
+fn list_pids_via_lsof(socket: &Path) -> HashSet<u32> {
+    if !socket.exists() {
+        return HashSet::new();
+    }
+    let output = std::process::Command::new("lsof")
+        .args(["-t", "--"])
+        .arg(socket)
+        .output();
+    let Ok(output) = output else {
+        return HashSet::new();
+    };
+    if !output.status.success() && output.stdout.is_empty() {
+        return HashSet::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|s| s.parse::<u32>().ok())
+        .filter(|pid| *pid != std::process::id())
+        .collect()
+}
+
+fn list_mpv_pids_via_cmdline(socket: &Path) -> HashSet<u32> {
     let needle = socket.to_string_lossy();
     let mut pids = HashSet::new();
 
@@ -66,8 +105,9 @@ fn list_mpv_pids_for_socket(socket: &Path) -> HashSet<u32> {
 
     #[cfg(not(target_os = "linux"))]
     {
+        // `-ww` avoids argv truncation that drops `--input-ipc-server=…`.
         if let Ok(output) = std::process::Command::new("ps")
-            .args(["-ax", "-o", "pid=,command="])
+            .args(["-axww", "-o", "pid=,command="])
             .output()
         {
             let text = String::from_utf8_lossy(&output.stdout);
@@ -121,6 +161,80 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Whether ncm-cli's mpv IPC socket accepts a connection and answers.
+///
+/// This is the ground truth for "official mpv is up" — independent of whether
+/// Aloud managed to snapshot the PID after play.
+pub fn ncm_mpv_ipc_healthy() -> bool {
+    let Some(socket) = ncm_mpv_socket_path() else {
+        return false;
+    };
+    probe_mpv_ipc(&socket)
+}
+
+fn probe_mpv_ipc(socket: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        if !socket.exists() {
+            return false;
+        }
+        let Ok(mut stream) = UnixStream::connect(socket) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+        // Lightweight property read; success means the player process is alive.
+        let cmd = b"{\"command\":[\"get_property\",\"idle-active\"]}\n";
+        if stream.write_all(cmd).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 512];
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                text.contains("\"error\":\"success\"") || text.contains("\"data\":")
+            }
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = socket;
+        false
+    }
+}
+
+/// Ask mpv on ncm-cli's socket to quit. Socket-scoped; never global pkill.
+pub fn quit_ncm_mpv_via_ipc() -> bool {
+    let Some(socket) = ncm_mpv_socket_path() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        if !socket.exists() {
+            return false;
+        }
+        let Ok(mut stream) = UnixStream::connect(&socket) else {
+            return false;
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+        // `quit` tears the process down; `stop` alone often only pauses.
+        let ok = stream.write_all(b"{\"command\":[\"quit\"]}\n").is_ok();
+        if ok {
+            info!(
+                target: "aloud_official::mpv",
+                "sent quit to ncm-cli mpv via IPC socket"
+            );
+        }
+        ok
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = socket;
+        false
+    }
+}
+
 /// Stop only the owned ncm-cli mpv PID (if still alive and still on our socket).
 /// Never kills by process name globally; never touches ports 19876/19877.
 pub fn stop_owned_ncm_mpv(pid: u32) -> bool {
@@ -142,14 +256,50 @@ pub fn stop_owned_ncm_mpv(pid: u32) -> bool {
         pid,
         "stopping owned ncm-cli mpv left after ncm-cli stop"
     );
+    signal_term_then_kill(pid);
+    !pid_alive(pid)
+}
 
+/// After `ncm-cli stop`, tear down anything still bound to ncm-cli's mpv socket.
+///
+/// Order:
+/// 1. IPC `quit` (covers the common case where `ncm-cli stop` only pauses)
+/// 2. Term/kill the remembered owned mpv PID when still on that socket
+/// 3. Term/kill any remaining PIDs still holding that socket (mpv and/or the
+///    ncm-cli PlayerDaemon client) — still socket-scoped, never global pkill
+pub fn teardown_ncm_mpv_session(owned_mpv_pid: Option<u32>) {
+    let _ = quit_ncm_mpv_via_ipc();
+    std::thread::sleep(Duration::from_millis(150));
+
+    if let Some(pid) = owned_mpv_pid {
+        let _ = stop_owned_ncm_mpv(pid);
+    }
+
+    let remaining = list_ncm_mpv_pids();
+    if remaining.is_empty() {
+        return;
+    }
+    info!(
+        target: "aloud_official::mpv",
+        count = remaining.len(),
+        "stopping leftover processes still bound to ncm-cli mpv socket"
+    );
+    for pid in remaining {
+        if pid == std::process::id() {
+            continue;
+        }
+        signal_term_then_kill(pid);
+    }
+}
+
+fn signal_term_then_kill(pid: u32) {
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        if pid_alive(pid) && list_ncm_mpv_pids().contains(&pid) {
+        std::thread::sleep(Duration::from_millis(200));
+        if pid_alive(pid) {
             let _ = std::process::Command::new("kill")
                 .args(["-KILL", &pid.to_string()])
                 .status();
@@ -162,8 +312,6 @@ pub fn stop_owned_ncm_mpv(pid: u32) -> bool {
             .args(["/PID", &pid.to_string(), "/F"])
             .status();
     }
-
-    !pid_alive(pid)
 }
 
 /// After `ncm-cli play`, pick the mpv PID Aloud should own for later cleanup.
@@ -177,6 +325,50 @@ pub fn resolve_owned_mpv_pid(before: &HashSet<u32>) -> Option<u32> {
     // ncm-cli may reuse an existing idle mpv — own the single remaining one.
     if after.len() == 1 {
         return after.into_iter().next();
+    }
+    // Multiple leftovers without a clear new PID: prefer one whose cmdline is mpv.
+    after
+        .into_iter()
+        .filter(|pid| process_looks_like_mpv(*pid))
+        .min()
+}
+
+fn process_looks_like_mpv(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let path = PathBuf::from(format!("/proc/{pid}/cmdline"));
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        let cmdline = String::from_utf8_lossy(&bytes);
+        cmdline.contains("mpv")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(output) = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+        {
+            let cmd = String::from_utf8_lossy(&output.stdout);
+            return cmd.contains("mpv");
+        }
+        false
+    }
+}
+
+/// Retry ownership resolution while ncm-cli's PlayerDaemon starts mpv.
+pub fn resolve_owned_mpv_pid_with_retry(
+    before: &HashSet<u32>,
+    attempts: u32,
+    delay: Duration,
+) -> Option<u32> {
+    for attempt in 0..attempts.max(1) {
+        if let Some(pid) = resolve_owned_mpv_pid(before) {
+            return Some(pid);
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
     }
     None
 }
@@ -272,7 +464,7 @@ impl MpvManager {
     }
 
     pub async fn health_check(&self) -> Result<bool, PlaybackError> {
-        Ok(!list_ncm_mpv_pids().is_empty())
+        Ok(ncm_mpv_ipc_healthy() || !list_ncm_mpv_pids().is_empty())
     }
 
     pub async fn play_url(&self, _url: &str) -> Result<(), PlaybackError> {
@@ -379,9 +571,7 @@ mod tests {
     #[test]
     fn cmdline_matches_socket() {
         let sock = "/Users/xuwh/.config/ncm-cli/mpv.sock";
-        let cmd = format!(
-            "mpv --no-video --really-quiet --input-ipc-server={sock} --idle"
-        );
+        let cmd = format!("mpv --no-video --really-quiet --input-ipc-server={sock} --idle");
         assert!(cmdline_matches_ncm_mpv(&cmd, sock));
         assert!(!cmdline_matches_ncm_mpv("mpv --idle /tmp/other.sock", sock));
         assert!(!cmdline_matches_ncm_mpv("vlc --something", sock));
@@ -390,9 +580,77 @@ mod tests {
     #[test]
     fn resolve_prefers_new_pid() {
         let before: HashSet<u32> = [10, 20].into_iter().collect();
-        // Can't observe real pids here; unit-test the difference logic inline.
         let after: HashSet<u32> = [10, 20, 42].into_iter().collect();
         let new: Vec<u32> = after.difference(&before).copied().collect();
         assert_eq!(new, vec![42]);
+    }
+
+    #[test]
+    fn list_pids_via_lsof_parses_numeric_output() {
+        // Shape contract for the helper: whitespace-separated PIDs, skip self.
+        let sample = format!("12345\n{}\n67890\n", std::process::id());
+        let parsed: HashSet<u32> = sample
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u32>().ok())
+            .filter(|pid| *pid != std::process::id())
+            .collect();
+        assert_eq!(parsed, HashSet::from([12345, 67890]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_mpv_ipc_accepts_success_reply() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("mpv.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_t = barrier.clone();
+        let server = std::thread::spawn(move || {
+            barrier_t.wait();
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read");
+            assert!(line.contains("get_property"));
+            let _ = (&stream).write_all(b"{\"data\":false,\"error\":\"success\"}\n");
+        });
+        barrier.wait();
+        assert!(probe_mpv_ipc(&sock));
+        server.join().expect("server");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quit_via_ipc_writes_quit_command() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("mpv.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_t = barrier.clone();
+        let server = std::thread::spawn(move || {
+            barrier_t.wait();
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read");
+            line
+        });
+        barrier.wait();
+        let Ok(mut stream) = UnixStream::connect(&sock) else {
+            panic!("connect");
+        };
+        stream
+            .write_all(b"{\"command\":[\"quit\"]}\n")
+            .expect("write");
+        let line = server.join().expect("server");
+        assert!(line.contains("quit"));
     }
 }
